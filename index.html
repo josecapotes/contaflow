@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.9</title>
+<title>ContaFlow v2.10</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -199,7 +199,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.9</div>
+      <div class="logo-ver">v2.10</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -238,7 +238,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
   <div style="width:100%;max-width:360px">
     <div style="text-align:center;margin-bottom:24px">
       <div style="font-size:22px;font-weight:600;letter-spacing:-.5px">⬡ ContaFlow</div>
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">Joint Strategy USA, LLC</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:4px">La contabilidad de tu negocio</div>
     </div>
     <div class="card">
       <div id="auth-msg" style="display:none;font-size:11px;padding:8px 10px;border-radius:6px;margin-bottom:12px"></div>
@@ -527,6 +527,9 @@ const SUPABASE_URL = normalizeSupaUrl(window.SUPABASE_URL);
 const SUPABASE_ANON_KEY = (window.SUPABASE_ANON_KEY||"").trim().replace(/^["']|["']$/g,"");
 
 let sb=null,USER=null,OFFLINE=false;
+// ESP: quien entra invitado trabaja en la empresa de otra persona y solo anota. La base de datos lo impone; aquí solo se adapta la pantalla.
+let ESP=null;
+const duenoDatos=()=>ESP?ESP.owner:USER.id;
 
 // --- Caché local (IndexedDB) ---
 let db;
@@ -537,11 +540,15 @@ function idbKeys(){return new Promise((res,rej)=>{const tx=db.transaction("store
 
 // --- Almacén híbrido: nube primero, caché local de respaldo ---
 async function dbGetRaw(k){
+  if(ESP){
+    if(k==="companies")return [ESP.empresa];if(k==="activeCompany")return ESP.company;
+    if(!k.startsWith(`co:${ESP.company}:`))return null;
+  }
   if(sb&&USER&&!OFFLINE){
-    const pend=await leerMeta("__pend");
+    const pend=ESP?{}:await leerMeta("__pend");
     if(pend[k])return await idbGet(k);   // hay un cambio local sin subir: la nube NO lo pisa
     try{
-      const {data,error}=await sb.from("app_data").select("value,updated_at").eq("user_id",USER.id).eq("key",k).maybeSingle();
+      const {data,error}=await sb.from("app_data").select("value,updated_at").eq("user_id",duenoDatos()).eq("key",k).maybeSingle();
       if(error)throw error;
       const val=data?data.value:null;
       if(val!==null){await idbSet(k,val);await anotarMeta("__ver",k,data.updated_at||null);}
@@ -551,6 +558,7 @@ async function dbGetRaw(k){
   return await idbGet(k);
 }
 async function dbSetRaw(k,v){
+  if(ESP)return;   // quien solo anota no escribe en los libros
   await idbSet(k,v); // siempre guarda local primero
   if(sb&&USER&&!OFFLINE){
     try{
@@ -868,7 +876,7 @@ async function authSignup(){
   if(!email||!pass)return authMsg("Escribe email y contraseña (mínimo 6 caracteres)","error");
   if(!sb)return authMsg("Supabase no está configurado","error");
   authMsg("Creando cuenta…","info");
-  const {data,error}=await sb.auth.signUp({email,password:pass});
+  const {data,error}=await sb.auth.signUp({email,password:pass,options:{emailRedirectTo:location.origin}});
   if(error){
     let extra="";
     if(/invalid path|not found|failed to fetch/i.test(error.message))extra=` · Revisa el Project URL (estás usando: ${SUPABASE_URL||"vacío"})`;
@@ -882,13 +890,32 @@ async function authOfflineMode(){
   await bootApp();pintarPendientes();toast("📴 Modo local — los cambios se guardan aquí y se suben cuando inicies sesión");
 }
 async function authLogout(){
-  if(!confirm("¿Cerrar sesión? Tus datos quedan guardados en la nube."))return;
+  if(!confirm("¿Salir? Lo que anotaste ya está guardado."))return;
+  if(ESP){await idbSet(`__esp:${USER.id}`,null);for(const k of await idbKeys())if(String(k).includes(ESP.company)&&!(await leerMeta("__pend"))[k])await idbSet(k,null)}
   if(sb)await sb.auth.signOut();
   location.reload();
+}
+// null = tiene sus propios libros · objeto = invitado · {no:1} = sin acceso
+async function buscarAcceso(){
+  const {data,error}=await sb.from("app_data").select("key").eq("user_id",USER.id).limit(1);
+  if(error)throw error;
+  if((data||[]).length)return null;
+  const r=await sb.rpc("mi_acceso");if(r.error)throw r.error;
+  const a=(r.data||[])[0];if(!a||!a.empresa)return {no:1};
+  return {owner:a.owner_id,company:a.company_id,rol:a.rol,nombre:a.nombre,empresa:a.empresa};
 }
 async function startApp(){
   document.getElementById("auth-gate").style.display="none";
   OFFLINE=false;
+  let acc;try{acc=await buscarAcceso()}catch(e){console.warn(e.message);acc=(await idbGet(`__esp:${USER.id}`))||((await idbGet("companies"))?null:{no:1,red:1})}
+  if(acc&&acc.no){
+    document.getElementById("auth-gate").style.display="flex";
+    if(acc.red)return authMsg("No hay conexión. Prueba otra vez en un momento.","error");
+    await sb.auth.signOut();USER=null;
+    return authMsg("Tu cuenta no tiene acceso a ninguna empresa en este momento. Avisa a quien lleva la contabilidad.","error");
+  }
+  ESP=acc;
+  if(ESP){await idbSet(`__esp:${USER.id}`,ESP);await bootApp();return}
   await idbSet("__user",USER.id);
   await subirPendientes();      // primero lo que quedó sin subir; después se lee la nube
   await bootApp();
@@ -931,7 +958,7 @@ async function loadState(){
     const cu=await dbGet("customers");S.customers=cu||[];
     const pr=await dbGet("products");S.products=pr||[];
     const iv=await dbGet("invoices");S.invoices=iv||[];
-    S.vendors=(await dbGet("vendors"))||[];S.bills=(await dbGet("bills"))||[];S.lenders=(await dbGet("lenders"))||[];S.notas=(await dbGet("notas"))||[];
+    S.vendors=(await dbGet("vendors"))||[];S.bills=(await dbGet("bills"))||[];S.lenders=(await dbGet("lenders"))||[];S.notas=await leerNotas();
     S.journal=(await dbGet("journal"))||[];
     S.cierre=(await dbGet("cierre"))||{hasta:"",log:[]};
     const pj=await dbGet("projects");S.projects=(pj&&pj.length)?pj:(S.companyId===LEGACY_CO?PROJECTS.map(p=>({...p})):[]);
@@ -1099,6 +1126,7 @@ function emptyState(icon,title,sub){return`<div class="empty"><div class="empty-
 
 function tabLabel(t){try{return (typeof t.labelFn==="function"?t.labelFn():"")||t.label}catch{return t.label}}
 function tabsVisibles(){
+  if(ESP)return TABS.filter(t=>t.id==="dia");
   return TABS.filter(t=>{
     if(t.fact&&modoFacturacion()!=="factura"&&!(S.invoices||[]).length)return false;
     if(typeof t.when==="function"){try{if(!t.when())return false}catch{return false}}
@@ -1122,7 +1150,7 @@ function buildNav(){
 }
 function buildYearSelect(){const sel=document.getElementById("year-select");sel.innerHTML=S.years.map(y=>`<option value="${y}" ${y===S.year?"selected":""}>${y}</option>`).join("");}
 async function changeYear(y){S.year=+y;await loadYearTxns(S.year);updateSidebar();renderContent();}
-function goTab(id){S.tab=id;if(id==="dia"||id==="revisar")traerNotas();S.filterSearch="";S.filterCode="";S.filterSign="";const t=TABS.find(x=>x.id===id);document.getElementById("topbar-title").textContent=t?tabLabel(t):id;buildNav();renderContent();if(window.innerWidth<=900){document.getElementById("sidebar").classList.remove("open");const bd=document.getElementById("sidebar-backdrop");if(bd)bd.style.display="none";}}
+function goTab(id){if(ESP)id="dia";S.tab=id;if(id==="dia"||id==="revisar")traerNotas();S.filterSearch="";S.filterCode="";S.filterSign="";const t=TABS.find(x=>x.id===id);document.getElementById("topbar-title").textContent=t?tabLabel(t):id;buildNav();renderContent();if(window.innerWidth<=900){document.getElementById("sidebar").classList.remove("open");const bd=document.getElementById("sidebar-backdrop");if(bd)bd.style.display="none";}}
 function toggleSidebar(){const sb=document.getElementById("sidebar");sb.classList.toggle("open");const bd=document.getElementById("sidebar-backdrop");if(bd)bd.style.display=sb.classList.contains("open")&&window.innerWidth<=640?"block":"none";}
 function updateSidebar(){
   buildYearSelect();buildNav();
@@ -1917,7 +1945,7 @@ function renderSettings(){
   </div>
   <div class="card"><div class="section-title">📅 Años Fiscales</div><div style="display:flex;gap:10px;align-items:center;margin-bottom:14px"><input id="new-year" type="number" placeholder="2026" style="width:120px" min="2020" max="2099"><button class="btn btn-primary btn-sm" onclick="addYear()">+ Agregar</button></div><div style="display:flex;gap:8px;flex-wrap:wrap">${S.years.map(y=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.3);border-radius:8px;padding:6px 12px"><span style="font-family:var(--serif);font-size:15px;color:#3b82f6;font-weight:600">${y}</span><button onclick="removeYear(${y})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:11px">🗑</button></div>`).join("")}</div></div>
   <div class="card" style="border-color:rgba(16,185,129,.3)"><div class="section-title">💾 Exportar / Importar</div><div style="background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.2);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:11px;color:#6ee7b7;line-height:1.7">⚠️ Exporta antes de subir una versión nueva a GitHub. El backup incluye TODOS los años.</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="exportAllData()">⬇️ Exportar JSON (todos los años)</button><button class="btn btn-ghost btn-sm" onclick="exportTxns()">⬇️ CSV ${S.year}</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-json')">⬆️ Importar JSON</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-csv')">⬆️ Importar CSV bancario</button><button class="btn btn-ghost btn-sm" onclick="showModal('recat');setTimeout(showRecat,30)">🔁 Recategorizar ${S.year}</button></div></div>
-<div class="card" style="margin-bottom:14px"><div class="section-title">☁️ Sesión y Sincronización</div>${USER?`<div style="font-size:12px;margin-bottom:4px">Conectado como <strong>${escHtml(USER.email||"")}</strong></div><div style="font-size:11px;color:#10b981;margin-bottom:12px">✅ Sincronizando con la nube — tus datos están en todos tus dispositivos</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="showModal('migrate')">☁️ Subir datos locales a la nube</button><button class="btn btn-ghost btn-sm" onclick="authLogout()">🚪 Cerrar sesión</button></div>`:`<div style="font-size:12px;color:#f59e0b;margin-bottom:6px">${OFFLINE?"📴 Modo local (sin conexión)":"⚠️ Sin configurar Supabase"}</div><div style="font-size:11px;color:var(--muted);line-height:1.6">Los datos se guardan solo en este navegador y <strong>no</strong> se sincronizan con el móvil. ${OFFLINE?'<a href="#" onclick="location.reload();return false" style="color:#3b82f6">Reconectar</a>':""}</div>`}</div>
+${renderAccesos()}<div class="card" style="margin-bottom:14px"><div class="section-title">☁️ Sesión y Sincronización</div>${USER?`<div style="font-size:12px;margin-bottom:4px">Conectado como <strong>${escHtml(USER.email||"")}</strong></div><div style="font-size:11px;color:#10b981;margin-bottom:12px">✅ Sincronizando con la nube — tus datos están en todos tus dispositivos</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="showModal('migrate')">☁️ Subir datos locales a la nube</button><button class="btn btn-ghost btn-sm" onclick="authLogout()">🚪 Cerrar sesión</button></div>`:`<div style="font-size:12px;color:#f59e0b;margin-bottom:6px">${OFFLINE?"📴 Modo local (sin conexión)":"⚠️ Sin configurar Supabase"}</div><div style="font-size:11px;color:var(--muted);line-height:1.6">Los datos se guardan solo en este navegador y <strong>no</strong> se sincronizan con el móvil. ${OFFLINE?'<a href="#" onclick="location.reload();return false" style="color:#3b82f6">Reconectar</a>':""}</div>`}</div>
   <div class="card" style="border-color:rgba(239,68,68,.3)"><div class="section-title" style="color:#ef4444">⚠️ Zona de Peligro</div><button class="btn btn-danger btn-sm" onclick="clearYearData()">🗑 Borrar datos de ${S.year}</button></div></div>`;
 }
 async function saveSettingsForm(){
@@ -2036,7 +2064,7 @@ async function importJSON(){
       if(data.vendors){S.vendors=data.vendors;await dbSet("vendors",S.vendors)}
       if(data.bills){S.bills=data.bills;await dbSet("bills",S.bills)}
       if(data.lenders){S.lenders=data.lenders;await dbSet("lenders",S.lenders)}
-      if(data.notas){S.notas=data.notas;await dbSet("notas",S.notas)}
+      if(Array.isArray(data.notas)){const ya=new Set(S.notas.map(n=>n.id));for(const n of data.notas)if(!ya.has(n.id))await insertarNota({...n,foto:false})}
       if(data.journal){S.journal=data.journal;await dbSet("journal",S.journal)}
       for(const [y,txs] of Object.entries(data.transactions||{}))await dbSet(`txns:${y}`,txs.map(t=>({...t,coaCode:t.coaCode||autoCategory(t)})));
       S.allTxns={};for(const yr of S.years){const t=await dbGet(`txns:${yr}`);S.allTxns[yr]=t||[];}
@@ -5324,20 +5352,59 @@ async function aplicarEstado(){
 //  alguien la acepta en Por revisar.
 // ═══════════════════════════════════════════════════════════
 let NT=null,NT_FIN=null,REV_COBRO=null;
-function modoFacil(){try{return localStorage.getItem("cf_facil")||""}catch{return ""}}
+function modoFacil(){if(ESP)return ESP.company;try{return localStorage.getItem("cf_facil")||""}catch{return ""}}
 function pintarFacil(){document.body.classList.toggle("facil",!!modoFacil()&&modoFacturacion()==="factura")}
 function ponerFacil(si){try{si?localStorage.setItem("cf_facil",S.companyId):localStorage.removeItem("cf_facil")}catch{}pintarFacil();goTab("dia")}
 const notasNuevas=()=>(S.notas||[]).filter(n=>n.estado==="nueva");
-// Dos equipos pueden anotar a la vez: se relee antes de guardar para no pisar lo del otro
-async function cambiarNotas(fn){const l=(await dbGet("notas"))||[];S.notas=fn(l);await dbSet("notas",S.notas)}
+// Cada anotación es una fila propia: dos equipos pueden anotar a la vez sin pisarse
+const hayNube=()=>sb&&USER&&!OFFLINE;
+function limpiarNota(f){
+  const d=f.data||{},T=(v,m)=>v===undefined||v===null?undefined:String(v).slice(0,m),n={...d,id:f.id,estado:f.estado,creado:Date.parse(f.creado)||0,ajena:!!(USER&&f.autor!==USER.id)};
+  n.tipo=["gasto","cobro","venta","mov"].includes(d.tipo)?d.tipo:"gasto";n.fecha=/^\d{4}-\d\d-\d\d$/.test(d.fecha||"")?d.fecha:hoyISO();n.monto=Math.max(0,aCts(d.monto)/100);if(d.abono!==undefined)n.abono=Math.max(0,aCts(d.abono)/100);
+  ["quien","que","medio","clase","metodo","ivu","pagado","dir","propio","fijo","facturaId","tarjeta","explica","motivo","codigo"].forEach(k=>{const v=T(d[k],160);if(v===undefined)delete n[k];else n[k]=v});
+  if(f.estado==="nueva")["auto","billId","txId","antes"].forEach(k=>delete n[k]);   // eso solo lo pone la revisión
+  return n;
+}
+async function leerNotas(){
+  const co=S.companyId,k=`__notas:${co}`;if(co===LEGACY_CO)return [];
+  if(hayNube())try{
+    const {data,error}=await sb.from("app_notas").select("id,estado,data,autor,creado").eq("owner_id",duenoDatos()).eq("company_id",co).order("creado",{ascending:false}).limit(1000);
+    if(error)throw error;
+    const l=data.map(limpiarNota).reverse();await idbSet(k,l);return l;
+  }catch(e){console.warn("Notas:",e.message)}
+  return (await idbGet(k))||[];
+}
+const datosNota=n=>{const {id,estado,creado,ajena,...d}=n;return d};
+async function insertarNota(n,foto){
+  if(!hayNube())throw new Error("Sin conexión");
+  let r=await sb.from("app_notas").insert({id:n.id,owner_id:duenoDatos(),company_id:S.companyId,estado:ESP?"nueva":n.estado,data:datosNota(n)});
+  if(r.error&&r.error.code!=="23505")throw r.error;      // 23505: ya entró en un intento anterior
+  if(foto){r=await sb.from("app_fotos").insert({nota_id:n.id,img:foto});if(r.error&&r.error.code!=="23505")throw r.error}
+  S.notas=[...S.notas.filter(x=>x.id!==n.id),{...n,creado:n.creado||Date.now()}];
+}
+async function guardarCambioNota(n){
+  if(!hayNube())throw new Error("Sin conexión");
+  const {error}=await sb.from("app_notas").update({estado:n.estado,data:datosNota(n)}).eq("id",n.id);if(error)throw error;
+  S.notas=S.notas.map(x=>x.id===n.id?n:x);
+}
+// Solo un equipo a la vez coloca una anotación
+async function reservarNota(id){
+  if(!hayNube())return false;
+  const {data,error}=await sb.from("app_notas").update({tomado:new Date().toISOString()}).eq("id",id).eq("estado","nueva").or(`tomado.is.null,tomado.lt.${new Date(Date.now()-120000).toISOString()}`).select("id");
+  return !error&&(data||[]).length===1;
+}
 async function traerNotas(){
-  const co=S.companyId,l=(await dbGet("notas"))||[];
+  const co=S.companyId,l=await leerNotas();
   if(co!==S.companyId)return;
-  if(JSON.stringify(l)===JSON.stringify(S.notas||[]))return colocarEsperas();
-  S.notas=l;buildNav();if((S.tab==="dia"&&!NT)||S.tab==="revisar")renderContent();
+  if(JSON.stringify(l)!==JSON.stringify(S.notas||[])){S.notas=l;buildNav();if((S.tab==="dia"&&!NT)||S.tab==="revisar")renderContent()}
+  if(ESP)return;
+  for(const n of S.notas.filter(x=>x.auto&&x.reclamo)){if(enCierre(n.fecha))continue;await deshacerNota(n.id,1)}
   await colocarEsperas();
 }
-async function cerrarNota(id,mas={}){await cambiarNotas(l=>l.map(n=>n.id===id?{...n,...mas,estado:"lista",revisada:hoyISO()}:n))}
+async function cerrarNota(id,mas={}){
+  const n=notaDe(id);if(!n)return;
+  try{await guardarCambioNota({...n,...mas,estado:"lista",revisada:hoyISO()})}catch(e){console.warn(e.message);toast("⚠️ Quedó en los libros, pero la anotación sigue en Por revisar. Márcala como «Ya está en los libros».",7000)}
+}
 // Lo que se compra, en palabras de todos los días, y su cuenta
 function clasesPago(){
   const c=re=>(S.coa.find(x=>x.type==="expense"&&x.group!=="header"&&re.test(x.name))||{}).code||"";
@@ -5377,13 +5444,48 @@ function renderDia(){
   const h=new Date().getHours(),pend=pendientesDia(),deu=deudoresDia(),tot=deu.reduce((a,x)=>a+x.b,0);
   const ult=[...(S.notas||[])].filter(n=>n.estado!=="quitada").sort((a,b)=>b.creado-a.creado).slice(0,6);
   const A=(t,i,l)=>`<button onclick="nuevaNota('${t}')"><span aria-hidden="true">${i}</span>${l}</button>`;
-  return `<div class="dia">${NT_FIN?`<div role="status" style="border:1px solid var(--accent);border-radius:14px;padding:16px;margin-bottom:22px"><b style="font-weight:650">${escHtml(NT_FIN.t)}</b><br><small>${escHtml(NT_FIN.s)}</small></div>`:""}<h1>${h<12?"Buenos días":h<19?"Buenas tardes":"Buenas noches"}. ¿Qué quieres anotar?</h1>
+  return `<div class="dia">${NT_FIN?`<div role="status" style="border:1px solid var(--accent);border-radius:14px;padding:16px;margin-bottom:22px"><b style="font-weight:650">${escHtml(NT_FIN.t)}</b><br><small>${escHtml(NT_FIN.s)}</small></div>`:""}<h1>${h<12?"Buenos días":h<19?"Buenas tardes":"Buenas noches"}${ESP&&ESP.nombre?`, ${escHtml(ESP.nombre)}`:""}. ¿Qué quieres anotar?</h1>
   <label class="dia-foto"><span aria-hidden="true" style="font-size:40px;line-height:1">📷</span><span><b>Foto del recibo</b><small>La app lo lee y te pregunta lo que falte</small></span><input type="file" accept="image/*" onchange="reciboDirecto(this.files[0])"></label>
   <div class="dia-acc">${A("gasto","🧾","Pagué, sin recibo")}${A("cobro","💵","Me pagaron")}${A("venta","🛍️","Vendí algo")}${A("mov","🔁","Moví dinero")}</div>
   ${pend.length?`<h2>Para no olvidar</h2>${pend.map(p=>`<div class="dia-li"><div>${p.t}</div><button class="dia-b" onclick="${p.fn}">${p.b}</button></div>`).join("")}`:""}
   ${deu.length?`<h2>Te deben ${fmt(tot)}</h2>${deu.slice(0,S.diaTodo?99:4).map(({f,b})=>`<div class="dia-li"><div>${escHtml(nombreCliente(f.clienteId))}<br><small>${fmt(b)} · factura del ${fechaLarga(f.fecha)}</small></div><button class="dia-b" onclick="nuevaNota('cobro',{facturaId:'${escHtml(f.id)}'})">Ya me pagó</button></div>`).join("")}${deu.length>4&&!S.diaTodo?`<button class="dia-atras" onclick="S.diaTodo=1;renderContent()">Ver los ${deu.length}</button>`:""}`:""}
-  ${ult.length?`<h2>Lo último que anotaste</h2>${ult.map(n=>`<div class="dia-li"><div>${textoNota(n)}<br><small>${fechaLarga(n.fecha)} · ${n.estado==="nueva"?"En revisión":n.auto?`Colocado en ${escHtml((etiqClase(n.clase)||"su sitio").toLowerCase())} ✓`:"Revisado ✓"}</small></div>${n.estado==="nueva"?`<button class="dia-b" onclick="quitarNota('${n.id}')">Borrar</button>`:n.auto?`<button class="dia-b" onclick="deshacerNota('${n.id}',1)">No es correcto</button>`:""}</div>`).join("")}`:""}
-  <div style="margin-top:34px;padding-bottom:30px">${modoFacil()?`<button class="dia-atras" onclick="ponerFacil(false)">Ver el programa completo</button>`:`<button class="dia-b" onclick="ponerFacil(true)">Usar solo esta pantalla en este equipo</button><br><small style="display:block;margin-top:8px">Esconde el menú de contabilidad. Se puede volver cuando quieras.</small>`}</div></div>`;
+  ${ult.length?`<h2>Lo último que anotaste</h2>${ult.map(n=>`<div class="dia-li"><div>${textoNota(n)}<br><small>${fechaLarga(n.fecha)} · ${n.estado==="nueva"||n.reclamo?"En revisión":n.auto?`Colocado en ${escHtml((etiqClase(n.clase)||"su sitio").toLowerCase())} ✓`:"Revisado ✓"}</small></div>${n.estado==="nueva"&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="quitarNota('${n.id}')">Borrar</button>`:n.auto&&!n.reclamo&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="deshacerNota('${n.id}',1)">No es correcto</button>`:""}</div>`).join("")}`:""}
+  <div style="margin-top:34px;padding-bottom:30px">${ESP?`<small>${escHtml(S.settings.companyName||"")} · ${escHtml(USER.email||"")}</small><br><button class="dia-atras" onclick="authLogout()">Salir</button>`:modoFacil()?`<button class="dia-atras" onclick="ponerFacil(false)">Ver el programa completo</button>`:`<button class="dia-b" onclick="ponerFacil(true)">Usar solo esta pantalla en este equipo</button><br><small style="display:block;margin-top:8px">Esconde el menú de contabilidad. Se puede volver cuando quieras.</small>`}</div></div>`;
+}
+// ── Personas con acceso ──
+let ACC=null;
+function renderAccesos(){
+  if(S.companyId===LEGACY_CO||!hayNube())return "";
+  if(!ACC||ACC.co!==S.companyId){cargarAccesos();return ""}
+  const L=ACC.l;
+  return `<div class="card" style="margin-bottom:14px"><div class="section-title">👥 Personas con acceso a ${escHtml(S.settings.companyName||"")}</div>
+  <div style="font-size:11.5px;color:#9ca3af;line-height:1.7;margin-bottom:12px">Ven solo esta empresa y solo la pantalla Mi día: anotan pagos, cobros y ventas, y ven quién debe dinero. No pueden cambiar los libros ni ver tus otras empresas.</div>
+  ${L.map(m=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--border);font-size:12px;flex-wrap:wrap"><div><strong style="font-weight:600">${escHtml(m.nombre||m.email)}</strong> <span style="color:#9ca3af">${escHtml(m.email)}</span><br><span style="font-size:11px;color:${m.activo?(m.user_id?"#10b981":"#f59e0b"):"#9ca3af"}">${!m.activo?"Sin acceso":m.user_id?`Último acceso: ${m.ultimo_acceso?new Date(m.ultimo_acceso).toLocaleString("es-PR",{dateStyle:"medium",timeStyle:"short"}):"—"}`:"Todavía no ha entrado"}</span></div><div style="display:flex;gap:6px">${m.activo&&!m.user_id?`<button class="btn btn-ghost btn-sm" onclick="copiarInvitacion('${m.id}')">Copiar mensaje</button>`:""}<button class="btn btn-ghost btn-sm" onclick="cambiarAcceso('${m.id}',${!m.activo})">${m.activo?"Quitar acceso":"Devolver acceso"}</button></div></div>`).join("")}
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><input id="acc-n" placeholder="Nombre" aria-label="Nombre" style="flex:1;min-width:120px"><input id="acc-e" type="email" placeholder="correo@ejemplo.com" aria-label="Correo" style="flex:2;min-width:180px"><button class="btn btn-primary btn-sm" onclick="darAcceso()">Dar acceso</button></div></div>`;
+}
+async function cargarAccesos(){
+  const co=S.companyId;ACC={co,l:[]};
+  const {data,error}=await sb.from("app_miembros").select("id,email,nombre,activo,user_id,ultimo_acceso").eq("owner_id",USER.id).eq("company_id",co).order("creado");
+  if(error){console.warn(error.message);return}
+  if(co===S.companyId){ACC={co,l:data||[]};if(S.tab==="settings")renderContent()}
+}
+async function darAcceso(){
+  const e=document.getElementById("acc-e").value.trim().toLowerCase(),n=document.getElementById("acc-n").value.trim().slice(0,80);
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))return toast("⚠️ Escribe un correo válido");
+  if(e===String(USER.email).toLowerCase())return toast("⚠️ Ese es tu propio correo");
+  if(!confirm(`¿Dar acceso a ${n||e} (${e}) a ${S.settings.companyName}?\n\nPodrá ver las facturas y movimientos de esta empresa y anotar en Mi día.`))return;
+  const {error}=await sb.from("app_miembros").insert({company_id:S.companyId,email:e,nombre:n});
+  if(error)return toast(error.code==="23505"?"⚠️ Ese correo ya está en la lista":"⚠️ No se pudo dar acceso");
+  await cargarAccesos();toast("✅ Acceso creado. Copia el mensaje y envíaselo.");
+}
+async function cambiarAcceso(id,si){
+  const m=ACC.l.find(x=>x.id===id);if(!m||!confirm(si?`¿Devolver el acceso a ${m.nombre||m.email}?`:`¿Quitar el acceso a ${m.nombre||m.email}? Dejará de ver la empresa al momento. Lo que anotó se queda.`))return;
+  const {error}=await sb.from("app_miembros").update({activo:si}).eq("id",id);if(error)return toast("⚠️ No se pudo cambiar");await cargarAccesos();
+}
+async function copiarInvitacion(id){
+  const m=ACC.l.find(x=>x.id===id);if(!m)return;
+  const t=`Hola${m.nombre?" "+m.nombre:""}. Ya tienes tu acceso para anotar los gastos y cobros de ${S.settings.companyName}:\n\n1. Abre ${location.origin}\n2. Escribe este correo: ${m.email} y una contraseña nueva que tú elijas.\n3. Toca «Crear cuenta la primera vez».\n4. Abre el correo que te llega y confirma.\n5. Vuelve a ${location.origin}, escribe tu correo y contraseña y toca Entrar.`;
+  try{await navigator.clipboard.writeText(t);toast("✅ Mensaje copiado")}catch{openModal(`<div class="modal"><div class="modal-title">Mensaje para enviar</div><textarea style="width:100%;height:220px" readonly>${escHtml(t)}</textarea><div class="modal-footer"><button class="btn btn-primary" onclick="closeModal()">Cerrar</button></div></div>`)}
 }
 // ── Preguntas, una por pantalla ──
 function pasosNota(){
@@ -5520,9 +5622,11 @@ async function fotoNota(file){
     ponerDuda(nt,d);
   }
   const u=String(d.ultimos4||"").replace(/\D/g,"").slice(-4);
-  if(u.length===4){n.tarjeta=u;const m=(S.settings.tarjetas||{})[u];if(m){n.medio=m;nt.sabe.medio=1}}
+  if(u.length===4){n.tarjeta=u;const m=medioDeTarjeta(u);if(m){n.medio=m;nt.sabe.medio=1}}
   renderContent();document.getElementById("content").scrollTop=0;
 }
+// La última respuesta para esa tarjeta
+function medioDeTarjeta(u){const n=[...(S.notas||[])].reverse().find(x=>x.tarjeta===u&&x.medio&&x.medio!=="nose");return n?n.medio:""}
 function ponerDuda(nt,d){
   const n=nt.n,op=(Array.isArray(d.opciones)?d.opciones:[]).filter(o=>o&&typeof o.texto==="string"&&claseValida(o.clase)).slice(0,3).map(o=>({texto:o.texto.slice(0,70),clase:o.clase}));
   if(d.seguro===true&&claseValida(d.clase)&&d.clase!=="otro"&&d.clase!=="personal"){n.clase=d.clase;n.seguro=1;nt.sabe.clase=1}
@@ -5580,43 +5684,47 @@ async function tocarTx(fecha,id,fn){
   if(y===Number(S.year)){S.txns=S.txns.map(t=>t.id===id?fn(t):t);await saveTxns()}else{S.allTxns[y]=(S.allTxns[y]||[]).map(t=>t.id===id?fn(t):t);await dbSet(`txns:${y}`,S.allTxns[y])}
 }
 async function intentarColocar(id){
-  const n=notaDe(id);if(!n||n.estado!=="nueva")return null;
+  let n=notaDe(id);if(ESP||!n||n.estado!=="nueva"||!(await reservarNota(id)))return null;
   let r;try{r=await colocarNota(n)}catch(e){console.warn(e.message);r={motivo:"No se pudo colocar sola"}}
   if(r.billId||r.txId)await cerrarNota(id,{...r,auto:1,motivo:""});
-  else if((r.motivo||"")!==(n.motivo||""))await cambiarNotas(l=>l.map(x=>x.id===id?{...x,motivo:r.motivo,espera:r.espera||0}:x));
+  else if((r.motivo||"")!==(n.motivo||""))await guardarCambioNota({...n,motivo:r.motivo,espera:r.espera||0});
+  if(!r.billId&&!r.txId)await sb.from("app_notas").update({tomado:null}).eq("id",id);
   return r;
 }
 // Los recibos pagados con la cuenta del negocio esperan a que llegue el movimiento del banco
 let __esperando=false;
 async function colocarEsperas(){
   if(__esperando)return;__esperando=true;let k=0;
-  try{for(const n of notasNuevas().filter(x=>x.espera)){const r=await intentarColocar(n.id);if(r&&r.txId)k++}}finally{__esperando=false}
-  if(k){updateSidebar();if(!NT&&["dia","revisar"].includes(S.tab))renderContent();toast(`✅ ${k} ${k===1?"recibo colocado":"recibos colocados"} con el banco`)}
+  try{for(const n of notasNuevas().filter(x=>x.leido&&!x.mal&&(x.espera||!x.motivo))){const r=await intentarColocar(n.id);if(r&&(r.txId||r.billId))k++}}finally{__esperando=false}
+  if(k){updateSidebar();if(!NT&&["dia","revisar"].includes(S.tab))renderContent();toast(`✅ ${k} ${k===1?"recibo colocado":"recibos colocados"}`)}
 }
 async function deshacerNota(id,mal){
   const n=notaDe(id);if(!n||!n.auto)return;
+  if(ESP){const {error}=await sb.rpc("nota_reclamar",{p_id:id});if(error)return toast("No hay conexión. Prueba otra vez.");S.notas=S.notas.map(x=>x.id===id?{...x,reclamo:1}:x);renderContent();return toast("Gracias. Queda para revisar.")}
   if(enCierre(n.fecha))return toast(`🔒 ${nombreMes(n.fecha.slice(0,7))} está cerrado`);
   if(n.billId){S.bills=((await dbGet("bills"))||[]).map(b=>b.id===n.billId?{...b,pagos:[],estado:"anulada"}:b);await guardarBills()}
   if(n.txId&&n.antes)await tocarTx(n.fecha,n.txId,t=>{const r={...t,...n.antes};if(!n.antes.coaManual)delete r.coaManual;return r});
-  await cambiarNotas(l=>l.map(x=>{if(x.id!==id)return x;const r={...x,estado:"nueva",mal:1,motivo:mal?"Quien lo anotó dice que no es correcto":"Deshecho en la revisión"};["auto","billId","txId","antes","espera","persona"].forEach(k=>delete r[k]);return r}));
+  const r={...n,estado:"nueva",mal:1,motivo:mal?"Quien lo anotó dice que no es correcto":"Deshecho en la revisión"};["auto","billId","txId","antes","espera","persona"].forEach(k=>delete r[k]);delete r.reclamo;await guardarCambioNota(r);
   updateSidebar();renderContent();toast(mal?"Gracias. Queda para revisar.":"Deshecho");
 }
 async function ajusteAuto(k,v){S.settings={...S.settings,[k]:v};await saveSettings();renderContent()}
 async function guardarNota(){
   if(!NT||NT.guardando)return;NT.guardando=1;const b=document.getElementById("dia-g");if(b){b.disabled=true;b.textContent="Guardando…"}
-  const n={...NT.n,id:`nt_${Date.now()}_${Math.random().toString(36).slice(2,6)}`,estado:"nueva",creado:Date.now(),foto:!!NT.foto};
+  NT.id=NT.id||`nt_${Date.now()}_${Math.random().toString(36).slice(2,6)}`;
+  const n={...NT.n,id:NT.id,estado:"nueva",creado:Date.now(),foto:!!NT.foto};
   if(n.facturaId==="otra")delete n.facturaId;
-  try{if(NT.foto)await dbSet(`foto:${n.id}`,NT.foto);await cambiarNotas(l=>[...l,n])}
-  catch(e){NT.guardando=0;if(b){b.disabled=false;b.textContent="Guardar"}return toast("No se pudo guardar. Prueba otra vez.")}
-  if(n.tarjeta&&n.medio&&n.medio!=="nose"&&(S.settings.tarjetas||{})[n.tarjeta]!==n.medio){S.settings={...S.settings,tarjetas:{...(S.settings.tarjetas||{}),[n.tarjeta]:n.medio}};await saveSettings()}
-  const r=n.leido?await intentarColocar(n.id):null;NT=null;
-  NT_FIN=r&&r.billId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:`Anoté que el negocio te debe ${fmt(n.monto)}.`}:r&&r.txId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:"Ya coincide con el movimiento del banco."}:r&&r.espera?{t:"Guardado.",s:"Se colocará solo cuando llegue el movimiento del banco."}:{t:"Guardado.",s:"Queda para revisar. No tienes que hacer nada más."};
+  try{n.creado=Date.now();await insertarNota(n,NT.foto)}
+  catch(e){NT.guardando=0;if(b){b.disabled=false;b.textContent="Guardar"}console.warn(e.message);return toast("No hay conexión. No cierres esta pantalla y prueba otra vez.",6000)}
+  const r=ESP?(n.leido&&n.seguro?{luego:1}:null):n.leido?await intentarColocar(n.id):null;NT=null;
+  NT_FIN=r&&r.billId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:`Anoté que el negocio te debe ${fmt(n.monto)}.`}:r&&r.txId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:"Ya coincide con el movimiento del banco."}:r&&r.luego?{t:"Guardado.",s:"Ya no tienes que hacer nada más."}:r&&r.espera?{t:"Guardado.",s:"Se colocará solo cuando llegue el movimiento del banco."}:{t:"Guardado.",s:"Queda para revisar. No tienes que hacer nada más."};
   updateSidebar();renderContent();document.getElementById("content").scrollTop=0;
 }
 async function quitarNota(id){
   const n=(S.notas||[]).find(x=>x.id===id);if(!n||!confirm("¿Borrar esta anotación?"))return;
-  if(n.foto)await dbSet(`foto:${id}`,"");
-  await cambiarNotas(l=>l.filter(x=>x.id!==id));buildNav();renderContent();
+  if(!hayNube())return toast("No hay conexión. Prueba otra vez.");
+  const {data,error}=await sb.from("app_notas").delete().eq("id",id).select("id");
+  if(error||!(data||[]).length){toast("No se pudo borrar. Puede que ya esté revisada.");return traerNotas()}
+  S.notas=S.notas.filter(x=>x.id!==id);buildNav();renderContent();
 }
 // ── Revisión ──
 function movimientoDeNota(n){
@@ -5650,7 +5758,7 @@ function renderRevisar(){
 }
 function deudoresRev(n){return (S.invoices||[]).filter(f=>!["borrador","anulada","pagada"].includes(estadoFactura(f))).map(f=>({f,b:balanceFactura(f)})).sort((a,b)=>(b.f.id===n.facturaId)-(a.f.id===n.facturaId)||(normNombre(nombreCliente(b.f.clienteId))===normNombre(n.quien))-(normNombre(nombreCliente(a.f.clienteId))===normNombre(n.quien)))}
 const notaDe=id=>(S.notas||[]).find(n=>n.id===id);
-async function verFoto(id){const f=await dbGet(`foto:${id}`);if(!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f||""))return toast("La foto no está disponible");openModal(`<div class="modal" style="max-width:700px"><img src="${f}" alt="Recibo" style="width:100%;border-radius:8px"><div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cerrar</button></div></div>`)}
+async function verFoto(id){const {data}=hayNube()?await sb.from("app_fotos").select("img").eq("nota_id",id).maybeSingle():{};const f=data&&data.img;if(!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f||""))return toast("La foto no está disponible");openModal(`<div class="modal" style="max-width:700px"><img src="${f}" alt="Recibo" style="width:100%;border-radius:8px"><div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cerrar</button></div></div>`)}
 function revCompra(id){
   const n=notaDe(id),p=S.lenders[0],m=String(n.medio).slice(2),fin=String(p.fin||"").split(/[,\s]+/)[0],c=cuentaNota(n);
   nuevaCompraPers(p.code,{fecha:n.fecha,monto:n.monto,sup:n.quien||"",desc:n.que||etiqClase(n.clase),medio:m==="Cuenta"&&fin?`Cuenta ${fin}`:m,notaId:id,...(c?{cta:c}:{})});
@@ -5676,7 +5784,7 @@ async function revVenta(id){
 async function ventaFacturada(f){
   const n=notaDe(f.notaId);if(!n||n.estado!=="nueva")return;
   await cerrarNota(n.id,{facturaId:f.id});
-  if(n.pagado!=="no"){const b=balanceFactura(f),m=n.pagado==="parte"?Math.min(n.abono,b):b;if(m>0)await cambiarNotas(l=>[...l,{id:n.id+"_c",tipo:"cobro",facturaId:f.id,quien:n.quien,monto:m,metodo:n.metodo,fecha:n.fecha,estado:"nueva",creado:Date.now(),foto:false}])}
+  if(n.pagado!=="no"){const b=balanceFactura(f),m=n.pagado==="parte"?Math.min(n.abono,b):b;if(m>0)await insertarNota({id:n.id+"_c",tipo:"cobro",facturaId:f.id,quien:n.quien,monto:m,metodo:n.metodo,fecha:n.fecha,estado:"nueva",creado:Date.now(),foto:false})}
 }
 async function revListo(id){await cerrarNota(id);updateSidebar();renderContent();toast("✅ Marcado como revisado")}
 
@@ -6128,9 +6236,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.10"; //@build
+const BUILD="2026-12-16.11"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.10","16 dic 2026","Usuarios propios: da acceso a una persona solo a una empresa y solo a Mi día. El límite está en la base de datos."],
   ["2.9","16 dic 2026","Foto del recibo: la IA lo lee, pregunta solo lo que falta y lo coloca en su sitio. Lo dudoso va a Por revisar y todo se puede deshacer."],
   ["2.8","16 dic 2026","Modo fácil: anotar pagos, cobros y ventas con preguntas sencillas y foto del recibo. Todo pasa por revisión antes de entrar en los libros."],
   ["2.7","16 dic 2026","Pagos fijos: los 12 meses de renta, luz y seguro, con quién pagó cada uno. Lector de estados de cuenta en PDF para separar transferencias."],
@@ -6363,6 +6472,7 @@ async function bootApp(){
   pintarFacil();if(modoFacil()&&modoFacturacion()==="factura"){S.tab="dia";document.getElementById("topbar-title").textContent="Mi día"}
   buildNav();buildYearSelect();buildCompanySelect();updateSidebar();renderContent();
   aplicarVisibilidadSync();
+  if(modoFacturacion()==="factura")setTimeout(()=>traerNotas().catch(e=>console.warn(e.message)),1500);
   iniciarVigilanciaVersion();
 }
 (async()=>{
