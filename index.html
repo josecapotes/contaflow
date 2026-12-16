@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.5</title>
+<title>ContaFlow v2.6</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -175,7 +175,7 @@ label{font-size:11px;color:var(--muted);display:block;margin-bottom:4px}
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.5</div>
+      <div class="logo-ver">v2.6</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -378,7 +378,11 @@ function autoCategory(tx){
   const t=`${tx.description||''} ${tx.counterparty||''}`.toLowerCase();
   const pr=perfilPR();
   // Dinero movido con las cuentas personales de la dueña, entre o salga
-  if(pr&&DUENA_RE.some(re=>re.test(t))&&S.coa.find(c=>c.code===CTA_DUENA))return CTA_DUENA;
+  if(pr&&DUENA_RE.some(re=>re.test(t))){
+    const p=(S.lenders||[]).find(l=>l.cheques&&S.coa.some(c=>c.code===l.code));
+    if(p)return p.code;                       // repone (o amplía) lo que esa persona prestó
+    if(S.coa.find(c=>c.code===CTA_DUENA))return CTA_DUENA;
+  }
   // En base de factura un ingreso del banco es un COBRO, nunca un ingreso nuevo:
   // el ingreso ya se reconoció al emitir la factura.
   if(tx.amount>0&&typeof modoFacturacion==="function"&&modoFacturacion()==="factura"){
@@ -431,6 +435,7 @@ const TABS=[
   {id:"products",icon:"📦",label:"Productos",s:"ventas",fact:1},
   {id:"cobros",icon:"💵",label:"Cobros",s:"ventas",fact:1},
   {id:"bills",icon:"📥",label:"Facturas de suplidores",s:"compras",when:()=>modoFacturacion()==="factura"},
+  {id:"prestamos",icon:"💳",label:"Pagado por la dueña",s:"compras",when:()=>modoFacturacion()==="factura"},
   {id:"vendors",icon:"🚚",label:"Suplidores",s:"compras",when:()=>modoFacturacion()==="factura"},
   {id:"txns",icon:"💳",label:"Transacciones",s:"datos"},
   {id:"duena",icon:"👤",label:"Cuenta del dueño",s:"datos",when:()=>hayCuentaDueno(),labelFn:()=>nombreCuentaDueno()},
@@ -541,7 +546,7 @@ function nombreClave(k){
   const p=String(k).split(":"),co=p[0]==="co"?((S.companies||[]).find(c=>c.id===p[1])||{}).name||p[1]:"";
   const base=p[0]==="co"?p.slice(2).join(":"):k;
   const N={settings:"Configuración",coa:"Plan de cuentas",bankAccts:"Cuentas bancarias",years:"Años",budget:"Presupuesto",
-    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",vendors:"Suplidores",bills:"Facturas de suplidores",journal:"Asientos manuales",cierre:"Cierre de periodos",companies:"Empresas",activeCompany:"Empresa activa"};
+    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",vendors:"Suplidores",bills:"Facturas de suplidores",lenders:"Personas que prestan",journal:"Asientos manuales",cierre:"Cierre de periodos",companies:"Empresas",activeCompany:"Empresa activa"};
   return (base.startsWith("txns:")?`Transacciones ${base.slice(5)}`:(N[base]||base))+(co?` · ${co}`:"");
 }
 let __subiendo=false;
@@ -678,7 +683,7 @@ async function switchCompany(id){
   await dbSetRaw("activeCompany",id);
   // estado limpio: nada de la empresa anterior puede quedarse colgado
   S.txns=[];S.allTxns={};S.budget={};S.balanceEntries=[];S.aiMessages=[];
-  S.customers=[];S.products=[];S.invoices=[];S.vendors=[];S.bills=[];S.journal=[];S.cierre={hasta:"",log:[]};
+  S.customers=[];S.products=[];S.invoices=[];S.vendors=[];S.bills=[];S.lenders=[];S.journal=[];S.cierre={hasta:"",log:[]};
   S.projects=[];S.years=[new Date().getFullYear()];S.filterSearch="";S.filterCode="";S.filterSign="";
   S.coa=DEFAULT_COA.map(x=>({...x}));
   S.bankAccounts=(id===LEGACY_CO)?DEFAULT_BANKS.map(x=>({...x})):[];
@@ -882,7 +887,7 @@ async function loadState(){
     const cu=await dbGet("customers");S.customers=cu||[];
     const pr=await dbGet("products");S.products=pr||[];
     const iv=await dbGet("invoices");S.invoices=iv||[];
-    S.vendors=(await dbGet("vendors"))||[];S.bills=(await dbGet("bills"))||[];
+    S.vendors=(await dbGet("vendors"))||[];S.bills=(await dbGet("bills"))||[];S.lenders=(await dbGet("lenders"))||[];
     S.journal=(await dbGet("journal"))||[];
     S.cierre=(await dbGet("cierre"))||{hasta:"",log:[]};
     const pj=await dbGet("projects");S.projects=(pj&&pj.length)?pj:(S.companyId===LEGACY_CO?PROJECTS.map(p=>({...p})):[]);
@@ -1812,6 +1817,7 @@ function buildAiContext(){
   }
 
   if((S.bills||[]).length){const a=antiguedadPagar();L.push(`SUPLIDORES: se deben ${fmt(a.total)} en ${a.l.length} facturas; vencido ${fmt(a.l.filter(x=>x.dias>0).reduce((s,x)=>s+x.b,0))}.`);}
+  (S.lenders||[]).forEach(p=>{const q=cuentaPrestamo(p.code);L.push(q.saldo>=0?`PRÉSTAMO A LA EMPRESA: se le deben ${fmt(q.saldo)} a ${p.name} por compras con su dinero personal.`:`${p.name} recibió ${fmt(-q.saldo)} por encima de las compras registradas: faltan recibos o es retiro.`)});
   if((S.cierre||{}).hasta)L.push(`LIBROS CERRADOS HASTA: ${nombreMes(S.cierre.hasta)}. No propongas cambiar movimientos de esos meses; sugiere un asiento de ajuste en un mes abierto.`);
   L.push(``);
   L.push(`== REGLAS ==`);
@@ -1890,7 +1896,7 @@ async function exportAllData(){
   const data={version:3,exportDate:new Date().toISOString(),company:activeCompany(),
     settings:S.settings,coa:S.coa,bankAccounts:S.bankAccounts,years:S.years,budget:S.budget,
     balanceEntries:S.balanceEntries,projects:S.projects,
-    customers:S.customers||[],products:S.products||[],invoices:S.invoices||[],vendors:S.vendors||[],bills:S.bills||[],journal:S.journal||[],cierre:S.cierre,transactions};
+    customers:S.customers||[],products:S.products||[],invoices:S.invoices||[],vendors:S.vendors||[],bills:S.bills||[],lenders:S.lenders||[],journal:S.journal||[],cierre:S.cierre,transactions};
   const total=Object.values(transactions).reduce((s,t)=>s+t.length,0);
   downloadFile(`ContaFlow_backup_${(activeCompany().name||"").replace(/[^\w]+/g,"_")}_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(data,null,2),"application/json");
   toast(`✅ Backup: ${S.years.length} años · ${total} transacciones · ${(S.invoices||[]).length} facturas · ${(S.customers||[]).length} clientes`);
@@ -1985,6 +1991,7 @@ async function importJSON(){
       if(data.invoices){S.invoices=data.invoices;await saveInvoices()}
       if(data.vendors){S.vendors=data.vendors;await dbSet("vendors",S.vendors)}
       if(data.bills){S.bills=data.bills;await dbSet("bills",S.bills)}
+      if(data.lenders){S.lenders=data.lenders;await dbSet("lenders",S.lenders)}
       if(data.journal){S.journal=data.journal;await dbSet("journal",S.journal)}
       for(const [y,txs] of Object.entries(data.transactions||{}))await dbSet(`txns:${y}`,txs.map(t=>({...t,coaCode:t.coaCode||autoCategory(t)})));
       S.allTxns={};for(const yr of S.years){const t=await dbGet(`txns:${yr}`);S.allTxns[yr]=t||[];}
@@ -4824,7 +4831,7 @@ function verBill(id){
   openModal(`<div class="modal" style="max-width:640px"><div class="modal-title">${escHtml(b.numero||"Sin número")} · ${escHtml(nombreVendor(b.vendorId))}</div>
   <div style="font-size:12px;color:var(--muted);margin-bottom:10px">${b.fecha}${b.vence?` · vence ${b.vence}`:""} · <span style="color:${COLOR_BILL[e]}">${e}</span></div>
   <table style="font-size:12px"><tbody>${b.lineas.map(l=>`<tr><td>${escHtml(l.desc||"—")}<div style="font-size:10px;color:var(--muted)">${escHtml(etiquetaCuenta(l.code||""))}</div></td><td style="text-align:right">${l.cant} × ${fmt(l.precio)}</td><td style="text-align:right">${fmt(l.cant*l.precio)}</td></tr>`).join("")}${b.ivu?`<tr><td colspan="2">IVU ${b.ivuCta?`(crédito, ${b.ivuCta})`:"(parte del costo)"}</td><td style="text-align:right">${fmt(b.ivu)}</td></tr>`:""}<tr style="font-weight:600"><td colspan="2">Total</td><td style="text-align:right">${fmt(totalBill(b)/100)}</td></tr></tbody></table>
-  ${(b.pagos||[]).length?`<div class="section-title" style="margin-top:14px">Pagos</div><table style="font-size:12px"><tbody>${b.pagos.map((p,i)=>{const t=p.txnId&&txnPorId(p.txnId,p.fecha);return `<tr><td style="white-space:nowrap;color:var(--muted)">${p.fecha}</td><td>${escHtml(p.txnId?(t?t.description:"transacción borrada"):`Pagado desde: ${etiquetaCuenta(p.cuenta)}`)}${viv.has(p)?"":' <span style="color:#ef4444">· devuelto por el banco</span>'}</td><td style="text-align:right">${fmt(p.monto)}</td><td>${enCierre(p.fecha)?"🔒":`<button class="btn btn-ghost btn-sm" onclick="quitarPago('${b.id}',${i})">Quitar</button>`}</td></tr>`}).join("")}</tbody></table>`:""}
+  ${(b.pagos||[]).length?`<div class="section-title" style="margin-top:14px">Pagos</div><table style="font-size:12px"><tbody>${b.pagos.map((p,i)=>{const t=p.txnId&&txnPorId(p.txnId,p.fecha);return `<tr><td style="white-space:nowrap;color:var(--muted)">${p.fecha}</td><td>${escHtml(p.txnId?(t?t.description:"transacción borrada"):`Pagado desde: ${etiquetaCuenta(p.cuenta)}${p.medio?` (${p.medio})`:""}`)}${viv.has(p)?"":' <span style="color:#ef4444">· devuelto por el banco</span>'}</td><td style="text-align:right">${fmt(p.monto)}</td><td>${enCierre(p.fecha)?"🔒":`<button class="btn btn-ghost btn-sm" onclick="quitarPago('${b.id}',${i})">Quitar</button>`}</td></tr>`}).join("")}</tbody></table>`:""}
   ${q>0?`<div style="text-align:right;font-weight:600;margin-top:10px">Se debe ${fmt(q/100)}</div>`:""}
   <div class="modal-footer">${b.estado!=="anulada"&&!enCierre(b.fecha)?`<button class="btn btn-ghost" onclick="anularBill('${b.id}')">${b.estado==="borrador"?"Eliminar":"Anular"}</button><button class="btn btn-ghost" onclick="editarBill('${b.id}')">Editar</button>`:""}<button class="btn btn-ghost" onclick="closeModal()">Cerrar</button>${q>0?`<button class="btn btn-primary" onclick="abrirPago('${b.id}')">Registrar pago</button>`:""}</div></div>`);
 }
@@ -4925,6 +4932,136 @@ function prepararAjuste(){
   const cg=(S.coa.find(c=>c.code==="5010"&&c.type==="expense")||S.coa.find(c=>c.type==="expense"&&esCogs(c.code))||{}).code||"";
   if(t)l.push({code:cg,debe:t<0?(-t/100).toFixed(2):"",haber:t>0?(t/100).toFixed(2):""});
   ASI={fecha:`${S.year}-12-31`,desc:"Ajuste de inventario según conteo",lineas:l};pintarAsiento();
+}
+
+
+// ═══════════════════════════════════════════════════════════
+//  PAGADO POR LA DUEÑA (u otra persona)
+//  Una compra de la empresa pagada con dinero personal es un préstamo a la
+//  empresa. Cada transferencia a esa persona repone primero la compra más vieja.
+//  El saldo sale del libro: no se guarda aparte.
+// ═══════════════════════════════════════════════════════════
+let PREST={code:""},CP=null;
+function cuentaPrestamo(code){
+  const cargos=[];let repuesto=0,saldo=0;
+  libroDiario(S.year).forEach(e=>e.lineas.filter(l=>l.c===code).forEach(l=>{
+    saldo-=l.v;
+    if(l.v<0){
+      const b=e.origen==="Pago"?(S.bills||[]).find(x=>x.id===e.ref):null;
+      const p=b&&(b.pagos||[]).find(p=>p.cuenta===code&&p.fecha===e.fecha&&aCts(p.monto)===-l.v);
+      cargos.push({e,b,medio:(p&&p.medio)||(e.origen==="Asiento"?"Ajuste":""),m:-l.v,falta:-l.v});
+    }else repuesto+=l.v;
+  }));
+  let r=repuesto;
+  cargos.forEach(c=>{const u=Math.min(r,c.falta);c.falta-=u;r-=u});
+  const porMedio={};
+  cargos.filter(c=>c.falta>0).forEach(c=>{const k=c.medio||(c.b?"Sin indicar":"Dinero prestado o ajustes");porMedio[k]=(porMedio[k]||0)+c.falta});
+  return {cargos,repuesto:repuesto/100,saldo:saldo/100,porMedio};
+}
+// Transferencias con su cuenta personal que siguen sin identificar
+function movsPersonales(){return perfilPR()?S.txns.filter(t=>t.kind==="transfer"&&DUENA_RE.some(re=>re.test(`${t.description||""} ${t.counterparty||""}`.toLowerCase()))):[]}
+function cuentaRetiros(){return (S.coa.find(c=>c.type==="equity"&&c.group!=="header"&&/retiro|distribuc/i.test(c.name))||{}).code||""}
+function renderPrestamos(){
+  const L=S.lenders||[];
+  if(!cuentaCxP())return renderBills();
+  if(!L.length)return `<div class="card" style="max-width:660px;padding:26px"><div style="font-size:15px;font-weight:600;margin-bottom:8px">Compras pagadas con dinero personal</div><div style="font-size:12px;color:var(--muted);line-height:1.8;margin-bottom:14px">Si alguien compra para la empresa con su tarjeta personal, la empresa le debe ese dinero. Aquí se registra la compra, se ve cuánto falta por reponer y qué recibió de más.</div><button class="btn btn-primary btn-sm" onclick="showLender(-1)">+ Añadir a la persona</button></div>`;
+  const p=L.find(x=>x.code===PREST.code)||L[0],q=cuentaPrestamo(p.code),num='style="text-align:right;white-space:nowrap"';
+  const debe=q.saldo>0.005,mas=q.saldo<-0.005,mov=p.cheques||!L.some(x=>x.cheques)?movsPersonales():[];
+  const neto=-mov.reduce((a,t)=>a+t.amount,0),asig=S.txns.filter(t=>t.antesPrest&&t.coaCode===p.code);
+  const hoy=hoyISO()<`${S.year}-12-31`?hoyISO():`${S.year}-12-31`;
+  return `<div style="max-width:1000px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Pagado por ${escHtml(p.name)} · ${S.year}</div><div style="font-size:11px;color:var(--muted)">Cuenta ${escHtml(etiquetaCuenta(p.code))}</div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${L.length>1?`<select onchange="PREST.code=this.value;renderContent()">${L.map(x=>`<option value="${x.code}" ${x===p?"selected":""}>${escHtml(x.name)}</option>`).join("")}</select>`:""}<button class="btn btn-ghost btn-sm" onclick="showLender(${L.indexOf(p)})">Editar</button><button class="btn btn-ghost btn-sm" onclick="showLender(-1)">+ Persona</button><button class="btn btn-primary btn-sm" onclick="nuevaCompraPers('${p.code}')">+ Compra con su tarjeta</button></div></div>
+  <div class="card" style="margin-bottom:14px;border-color:${mas?"rgba(245,158,11,.45)":"var(--border)"}"><div style="font-size:11px;color:var(--muted)">${debe?`La empresa le debe a ${escHtml(p.name)}`:mas?`${escHtml(p.name)} recibió de más`:"Estado"}</div><div style="font-size:24px;font-weight:600;color:${debe?"#ef4444":mas?"#f59e0b":"#10b981"}">${debe||mas?fmt(Math.abs(q.saldo)):"Al día"}</div>
+    ${debe?`<div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:12px">${Object.entries(q.porMedio).map(([k,v])=>`<span><span style="color:var(--muted)">${escHtml(k)}</span> <strong>${fmt(v/100)}</strong></span>`).join("")}</div>`:""}
+    ${mas?`<div style="font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:6px">Se le transfirió más que las compras registradas. Registra las compras que falten con su recibo. Lo que no tenga recibo es retiro: baja el patrimonio, no la utilidad.</div><button class="btn btn-ghost btn-sm" style="margin-top:9px" onclick="pasarARetiro('${p.code}')">Pasar lo que queda a retiros</button>`:""}</div>
+  ${mov.length?`<div class="card" style="margin-bottom:14px;border-color:rgba(59,130,246,.4)"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><div style="font-size:12.5px;font-weight:600;color:#3b82f6">${mov.length} transferencias con una cuenta personal sin asignar · ${fmt(Math.abs(neto))} ${neto>=0?"a su favor":"a favor de la empresa"}</div><div style="font-size:11px;color:var(--muted);margin-top:4px">Si esa cuenta es de ${escHtml(p.name)}, asígnalas: lo que salió repone sus compras y lo que entró es dinero que prestó.</div></div><button class="btn btn-primary btn-sm" onclick="asignarPersonales('${p.code}')">Asignar todas a ${escHtml(p.name)}</button></div>
+    <div style="max-height:200px;overflow:auto;margin-top:9px"><table style="font-size:11.5px"><tbody>${[...mov].sort((a,b)=>a.date.localeCompare(b.date)).map(t=>`<tr><td style="color:var(--muted);white-space:nowrap">${t.date}</td><td>${escHtml(t.description)}</td><td ${num}>${fmt(t.amount)}</td><td><button class="btn btn-ghost btn-sm" onclick="asignarPersonales('${p.code}','${escHtml(t.id)}')">Asignar</button></td></tr>`).join("")}</tbody></table></div></div>`:""}
+  <div class="card" style="overflow-x:auto;margin-bottom:14px"><div class="section-title">Compras, dinero prestado y ajustes</div><table style="font-size:12px"><thead><tr><th>Fecha</th><th>Concepto</th><th>Pagado con</th><th ${num}>Monto</th><th ${num}>Falta reponer</th><th ${num}>Días</th></tr></thead><tbody>
+  ${[...q.cargos].reverse().map(c=>`<tr ${c.b?`style="cursor:pointer" onclick="verBill('${c.b.id}')"`:""}><td style="color:var(--muted);white-space:nowrap">${c.e.fecha}</td><td>${escHtml(c.b?`${nombreVendor(c.b.vendorId)} · ${c.b.lineas.map(l=>l.desc).filter(Boolean).join(", ")||c.b.numero||""}`:c.e.desc)}</td><td style="color:var(--muted)">${escHtml(c.medio||"—")}</td><td ${num}>${fmt(c.m/100)}</td><td ${num}>${c.falta?`<span style="color:#ef4444">${fmt(c.falta/100)}</span>`:'<span style="color:#10b981">repuesto</span>'}</td><td ${num}>${c.falta?Math.max(0,Math.round(daysDiff(hoy,c.e.fecha))):"—"}</td></tr>`).join("")||`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">Sin compras registradas</td></tr>`}</tbody></table>
+  <div style="font-size:11px;color:var(--muted);margin-top:8px">Total repuesto: ${fmt(q.repuesto)}. Se aplica primero a lo más viejo.</div></div>
+  ${asig.length?`<details class="card"><summary style="cursor:pointer;font-size:12px">${asig.length} transferencias asignadas</summary><table style="font-size:11.5px;margin-top:8px"><tbody>${asig.map(t=>`<tr><td style="color:var(--muted)">${t.date}</td><td>${escHtml(t.description)}</td><td ${num}>${fmt(t.amount)}</td><td>${enCierre(t.date)?"🔒":`<button class="btn btn-ghost btn-sm" onclick="desasignarPersonal('${escHtml(t.id)}')">Quitar</button>`}</td></tr>`).join("")}</tbody></table></details>`:""}</div>`;
+}
+function showLender(i){
+  const p=(S.lenders||[])[i]||{name:"",medios:"",cheques:!(S.lenders||[]).some(x=>x.cheques)};
+  openModal(`<div class="modal"><div class="modal-title">${i<0?"Persona que paga por la empresa":"Editar"}</div>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-bottom:10px">Nombre<input id="ln-n" style="width:100%" value="${escHtml(p.name)}"></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-bottom:10px">Tarjetas que usa, separadas por coma<input id="ln-m" style="width:100%" placeholder="Visa, Amex" value="${escHtml(p.medios||"")}"></label>
+  ${perfilPR()?`<label style="display:flex;gap:8px;font-size:12px;margin-bottom:10px;align-items:flex-start"><input type="checkbox" id="ln-c" ${p.cheques?"checked":""}> Las transferencias «a cuenta cheques» del banco son con su cuenta personal</label>`:""}
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarLender(${i})">Guardar</button></div></div>`);
+}
+async function guardarLender(i){
+  const name=document.getElementById("ln-n").value.trim(),medios=document.getElementById("ln-m").value.split(",").map(x=>x.trim()).filter(Boolean).join(", "),ck=document.getElementById("ln-c"),cheques=!!(ck&&ck.checked);
+  if(!name)return toast("⚠️ Falta el nombre");
+  const L=[...(S.lenders||[])];
+  let code=i>=0?L[i].code:"";
+  if(i<0){
+    // La primera persona usa la cuenta de préstamo del dueño si ya existe; las demás, una propia
+    const due=S.coa.find(c=>c.type==="liability"&&c.group==="loan"&&/due[nñ]/i.test(c.name)&&!L.some(x=>x.code===c.code));
+    if(due&&!L.length)code=due.code;
+    else{
+      code=["2300","2305","2310","2315","2320","2325","2330","2335","2340"].find(c=>!S.coa.some(x=>x.code===c));
+      if(!code)return toast("⚠️ No quedan códigos libres para la cuenta de préstamo");
+      S.coa=[...S.coa,{code,name:`Préstamo de ${name}`,type:"liability",group:"loan"}].sort((a,b)=>String(a.code).localeCompare(String(b.code)));await saveCoa();
+    }
+  }
+  const p={name,medios,cheques,code};
+  if(i<0)L.push(p);else L[i]=p;
+  S.lenders=L.map(x=>cheques&&x!==p?{...x,cheques:false}:x);
+  await dbSet("lenders",S.lenders);PREST.code=code;closeModal();updateSidebar();renderContent();
+}
+async function asignarPersonales(code,id){
+  const l=movsPersonales().filter(t=>!id||t.id===id),ab=l.filter(t=>!enCierre(t.date));
+  if(!ab.length)return toast(l.length?"🔒 Son de meses cerrados":"Nada que asignar");
+  const p=S.lenders.find(x=>x.code===code),n=ab.reduce((a,t)=>a+t.amount,0);
+  if(!id&&!confirm(`¿Asignar ${ab.length} transferencias a ${p.name}?\n\nNeto: ${fmt(Math.abs(n))} ${n<0?"que recibió":"que prestó"}. La utilidad no cambia. Se puede deshacer una por una.`))return;
+  const ids=new Set(ab.map(t=>t.id));
+  S.txns=S.txns.map(t=>ids.has(t.id)?{...t,antesPrest:{kind:t.kind||"",coaCode:t.coaCode||""},kind:"",coaCode:code,coaManual:true}:t);
+  await saveTxns();updateSidebar();renderContent();toast(`✅ ${ab.length} asignadas a ${p.name}`);
+}
+async function desasignarPersonal(id){
+  S.txns=S.txns.map(t=>{if(t.id!==id||!t.antesPrest)return t;const r={...t,...t.antesPrest};delete r.antesPrest;delete r.coaManual;return r});
+  await saveTxns();updateSidebar();renderContent();
+}
+function pasarARetiro(code){
+  const q=cuentaPrestamo(code),r=cuentaRetiros();
+  if(q.saldo>=-0.005)return toast("No recibió de más");
+  if(!r)return toast("⚠️ Falta una cuenta de patrimonio «Retiros del Dueño» en el Plan de Cuentas");
+  const m=(-q.saldo).toFixed(2),h=hoyISO();
+  ASI={fecha:h.startsWith(String(S.year))?h:`${S.year}-12-31`,desc:`Retiros de ${S.lenders.find(x=>x.code===code).name} sin compra que los respalde`,lineas:[{code:r,debe:m,haber:""},{code,debe:"",haber:m}]};
+  pintarAsiento();
+}
+function nuevaCompraPers(code){
+  const h=hoyISO(),p=S.lenders.find(x=>x.code===code);
+  const cod=["1200","5010"].find(c=>cuentasCompra().some(x=>x.code===c))||"";
+  CP={code,fecha:h.startsWith(String(S.year))?h:`${S.year}-12-31`,sup:"",desc:"",monto:"",medio:(p.medios||"").split(", ")[0]||"",cta:cod,num:""};
+  openModal(`<div class="modal" style="max-width:520px"><div class="modal-title">Compra con tarjeta de ${escHtml(p.name)}</div>
+  <div style="display:flex;gap:10px"><label style="flex:1;font-size:11px;color:var(--muted)">Fecha<input type="date" style="width:100%" value="${CP.fecha}" onchange="CP.fecha=this.value"></label><label style="flex:1;font-size:11px;color:var(--muted)">Total pagado<input type="number" step="0.01" min="0" style="width:100%" oninput="CP.monto=this.value"></label></div>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Pagado con<input list="cp-med" style="width:100%" value="${escHtml(CP.medio)}" onfocus="this.select()" oninput="CP.medio=this.value"><datalist id="cp-med">${(p.medios||"").split(", ").filter(Boolean).map(m=>`<option value="${escHtml(m)}">`).join("")}</datalist></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Dónde compró<input list="cp-sup" style="width:100%" placeholder="Alibaba" oninput="CP.sup=this.value"><datalist id="cp-sup">${(S.vendors||[]).map(v=>`<option value="${escHtml(v.name)}">`).join("")}</datalist></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Qué compró<input style="width:100%" placeholder="Máquina láser" oninput="CP.desc=this.value"></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Tipo<select style="width:100%" onchange="CP.cta=this.value">${cuentasCompra().map(c=>`<option value="${c.code}" ${c.code===cod?"selected":""}>${c.code} · ${escHtml(c.name)}</option>`).join("")}${S.coa.some(c=>c.code==="1500")?"":`<option value="__eq__">Equipo para uso de la empresa (crea la cuenta 1500)</option>`}</select></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Número de orden o recibo, si lo hay<input style="width:100%" oninput="CP.num=this.value"></label>
+  <div style="font-size:10.5px;color:var(--muted);margin-top:9px;line-height:1.6">Solo compras para la empresa. Si el banco de la empresa ya pagó esta compra, no la registres aquí.</div>
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarCompraPers()">Guardar</button></div></div>`);
+}
+async function guardarCompraPers(){
+  const m=aCts(CP.monto),sup=CP.sup.trim(),num=CP.num.trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(CP.fecha))return toast("⚠️ Falta la fecha");
+  if(enCierre(CP.fecha))return toast(`🔒 ${nombreMes(CP.fecha.slice(0,7))} está cerrado`);
+  if(m<=0)return toast("⚠️ Falta el total");
+  if(!sup)return toast("⚠️ ¿Dónde se compró?");
+  if(!CP.cta)return toast("⚠️ Elige el tipo");
+  let v=(S.vendors||[]).find(x=>normNombre(x.name)===normNombre(sup));
+  const igual=v&&(S.bills||[]).find(b=>b.estado==="registrada"&&b.vendorId===v.id&&((num&&String(b.numero).toLowerCase()===num.toLowerCase())||(b.fecha===CP.fecha&&totalBill(b)===m)));
+  if(igual&&num&&String(igual.numero).toLowerCase()===num.toLowerCase())return toast(`⚠️ Ya existe la compra ${num} de ${sup}`);
+  if(igual&&!confirm("Ya hay una compra de ese suplidor con la misma fecha y total. ¿Registrar otra?"))return;
+  if(CP.cta==="__eq__"){S.coa=[...S.coa,{code:"1500",name:"Equipo y Maquinaria",type:"asset",group:"fixed"}].sort((a,b)=>String(a.code).localeCompare(String(b.code)));await saveCoa();CP.cta="1500"}
+  if(!v){v={id:`ven_${Date.now()}`,name:sup,email:"",tel:"",dias:"",code:CP.cta,nota:""};S.vendors=[...(S.vendors||[]),v];await dbSet("vendors",S.vendors)}
+  const b={id:`bill_${Date.now()}`,vendorId:v.id,numero:num,fecha:CP.fecha,vence:"",nota:"",ivu:0,ivuCta:"",estado:"registrada",
+    lineas:[{desc:CP.desc.trim(),cant:1,precio:m/100,code:CP.cta}],pagos:[{fecha:CP.fecha,monto:m/100,cuenta:CP.code,medio:CP.medio.trim()}]};
+  S.bills=[...(S.bills||[]),b];await guardarBills();
+  const y=+CP.fecha.slice(0,4);if(!S.years.includes(y)){S.years=[...S.years,y].sort();await saveYears()}
+  CP=null;closeModal();updateSidebar();renderContent();toast("✅ Compra registrada como préstamo a la empresa");
 }
 
 // ═══ ASIENTOS MANUALES ═══
@@ -5050,6 +5187,7 @@ function revisionCierre(ym){
     r(!a&&!b,a||b?`${a} depósitos sin cobro y ${b} cobros sin depósito`:"Cobros conciliados con el banco","reconcile");
   }
   if(modoFacturacion()==="factura"){const d=posiblesDobles().filter(x=>en(x.b.fecha)).length;r(!d,d?`${d} facturas de suplidores con un posible pago sin vincular`:"Facturas de suplidores vinculadas a sus pagos","bills")}
+  (S.lenders||[]).forEach(p=>{const q=cuentaPrestamo(p.code);if(q.saldo<-0.005)r(false,`${p.name} recibió ${fmt(-q.saldo)} por encima de las compras registradas`,"prestamos")});
   const meses=Array.from({length:+ym.slice(5,7)},(_,i)=>i).filter(i=>!S.txns.some(t=>getTxMonth(t)===i)).map(i=>MONTHS[i]);
   r(!meses.length,meses.length?`Sin transacciones en: ${meses.join(", ")}`:"Hay transacciones en todos los meses","txns");
   return R;
@@ -5372,9 +5510,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.5"; //@build
+const BUILD="2026-12-16.6"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.6","16 dic 2026","Compras pagadas con tarjeta personal: quedan como préstamo a la empresa, con su reposición."],
   ["2.5","16 dic 2026","Seguridad: el asistente de IA solo responde con tu sesión iniciada."],
   ["2.4","16 dic 2026","Suplidores, facturas de compra y cuentas por pagar. Ajuste de inventario."],
   ["2.3","16 dic 2026","Libros de doble partida, asientos manuales y cierre de periodos."],
@@ -5588,7 +5727,7 @@ function renderIvu(){
 
 function renderContent(){
   const el=document.getElementById("content");
-  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),bills:renderBills,vendors:renderVendors,libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
+  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),bills:renderBills,vendors:renderVendors,prestamos:renderPrestamos,libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
   const banner=(S.tab==="settings")?"":taxAlertBanner();
   el.innerHTML=banner+(map[S.tab]||renderDashboard)();
 }
