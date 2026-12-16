@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.0</title>
+<title>ContaFlow v2.4</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -175,7 +175,7 @@ label{font-size:11px;color:var(--muted);display:block;margin-bottom:4px}
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.0 · AI Edition</div>
+      <div class="logo-ver">v2.4</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -430,6 +430,8 @@ const TABS=[
   {id:"customers",icon:"👥",label:"Clientes",s:"ventas",fact:1},
   {id:"products",icon:"📦",label:"Productos",s:"ventas",fact:1},
   {id:"cobros",icon:"💵",label:"Cobros",s:"ventas",fact:1},
+  {id:"bills",icon:"📥",label:"Facturas de suplidores",s:"compras",when:()=>modoFacturacion()==="factura"},
+  {id:"vendors",icon:"🚚",label:"Suplidores",s:"compras",when:()=>modoFacturacion()==="factura"},
   {id:"txns",icon:"💳",label:"Transacciones",s:"datos"},
   {id:"duena",icon:"👤",label:"Cuenta del dueño",s:"datos",when:()=>hayCuentaDueno(),labelFn:()=>nombreCuentaDueno()},
   {id:"cuadre",icon:"⚖️",label:"Cuadre utilidad/caja",s:"datos",when:()=>S.txns.length>0},
@@ -446,7 +448,7 @@ const TABS=[
 const MONTHS=["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
 const TYPE_COLOR={revenue:"#10b981",expense:"#ef4444",asset:"#3b82f6",liability:"#8b5cf6",equity:"#f59e0b"};
 const QUARTERS=[{label:"Q1",months:[0,1,2]},{label:"Q2",months:[3,4,5]},{label:"Q3",months:[6,7,8]},{label:"Q4",months:[9,10,11]}];
-const SEC_LABELS={reportes:"📊 Reportes",plan:"📅 Planificación",ventas:"🧾 Ventas",datos:"📁 Datos",conta:"📚 Contabilidad",ia:"✨ IA",sistema:"⚙️ Sistema"};
+const SEC_LABELS={reportes:"📊 Reportes",plan:"📅 Planificación",ventas:"🧾 Ventas",compras:"🛒 Compras",datos:"📁 Datos",conta:"📚 Contabilidad",ia:"✨ IA",sistema:"⚙️ Sistema"};
 
 // Ajustes base. Cada empresa arranca desde aqui: nada de la anterior se hereda.
 const DEFAULT_SETTINGS={companyName:"Joint Strategy USA, LLC",state:"Florida",entity:"LLC Pass-Through",currency:"USD",anthropicApiKey:""};
@@ -540,7 +542,7 @@ function nombreClave(k){
   const p=String(k).split(":"),co=p[0]==="co"?((S.companies||[]).find(c=>c.id===p[1])||{}).name||p[1]:"";
   const base=p[0]==="co"?p.slice(2).join(":"):k;
   const N={settings:"Configuración",coa:"Plan de cuentas",bankAccts:"Cuentas bancarias",years:"Años",budget:"Presupuesto",
-    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",journal:"Asientos manuales",cierre:"Cierre de periodos",companies:"Empresas",activeCompany:"Empresa activa"};
+    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",vendors:"Suplidores",bills:"Facturas de suplidores",journal:"Asientos manuales",cierre:"Cierre de periodos",companies:"Empresas",activeCompany:"Empresa activa"};
   return (base.startsWith("txns:")?`Transacciones ${base.slice(5)}`:(N[base]||base))+(co?` · ${co}`:"");
 }
 let __subiendo=false;
@@ -677,7 +679,7 @@ async function switchCompany(id){
   await dbSetRaw("activeCompany",id);
   // estado limpio: nada de la empresa anterior puede quedarse colgado
   S.txns=[];S.allTxns={};S.budget={};S.balanceEntries=[];S.aiMessages=[];
-  S.customers=[];S.products=[];S.invoices=[];S.journal=[];S.cierre={hasta:"",log:[]};
+  S.customers=[];S.products=[];S.invoices=[];S.vendors=[];S.bills=[];S.journal=[];S.cierre={hasta:"",log:[]};
   S.projects=[];S.years=[new Date().getFullYear()];S.filterSearch="";S.filterCode="";S.filterSign="";
   S.coa=DEFAULT_COA.map(x=>({...x}));
   S.bankAccounts=(id===LEGACY_CO)?DEFAULT_BANKS.map(x=>({...x})):[];
@@ -879,6 +881,7 @@ async function loadState(){
     const cu=await dbGet("customers");S.customers=cu||[];
     const pr=await dbGet("products");S.products=pr||[];
     const iv=await dbGet("invoices");S.invoices=iv||[];
+    S.vendors=(await dbGet("vendors"))||[];S.bills=(await dbGet("bills"))||[];
     S.journal=(await dbGet("journal"))||[];
     S.cierre=(await dbGet("cierre"))||{hasta:"",log:[]};
     const pj=await dbGet("projects");S.projects=(pj&&pj.length)?pj:(S.companyId===LEGACY_CO?PROJECTS.map(p=>({...p})):[]);
@@ -1105,7 +1108,7 @@ function renderDashboard(){
   const topInc=Object.entries(incMap).sort((a,b)=>b[1]-a[1]).slice(0,5);
   const recent=[...txs].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,8);
   const qRows=QUARTERS.map(q=>{const qi=q.months.reduce((s,m)=>s+ingresoTotal(m),0);const qe=q.months.reduce((s,m)=>s+gastoTotal(m),0);return`<tr><td style="color:var(--muted)">${q.label}</td><td style="color:#10b981;text-align:right">${qi>0?fmt(qi):"—"}</td><td style="color:#ef4444;text-align:right">${qe>0?fmt(qe):"—"}</td><td style="text-align:right;color:${(qi-qe)>=0?'#10b981':'#ef4444'};font-weight:600">${fmt(qi-qe)}</td></tr>`;}).join("");
-  const _q=cuadreResultadoCaja();
+  const _q={transf:porIdentificar()};
   const _avisoCaja=Math.abs(_q.transf)>1000?`<div class="card" style="margin-bottom:14px;border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.06)">
     <div style="font-size:12.5px;font-weight:600;color:var(--red);margin-bottom:6px">⚠️ Esta utilidad está incompleta</div>
     <div style="font-size:11.5px;color:var(--muted);line-height:1.75">Salieron <strong>${fmt(Math.abs(_q.transf))}</strong> netos hacia cuentas que no están cargadas en la app. Los gastos pagados desde ahí no están en estos números, así que la utilidad es una <strong>cota máxima</strong>.</div>
@@ -1391,7 +1394,7 @@ function renderSplitCuadre(){
     <span style="color:${Math.abs(dif)<0.005?"#10b981":"var(--gold)"}">${Math.abs(dif)<0.005?"✓ cuadra":`falta ${fmt(dif)}`}</span>
   </div>${!ok&&Math.abs(dif)<0.005?`<div style="font-size:11px;color:#f59e0b;margin-top:5px">Cada línea con importe necesita su cuenta.</div>`:""}`;
 }
-async function aplicarSplit(id){
+async function aplicarSplit(id){if(billsDeTxn(id).length)return toast("⚠️ Este pago está vinculado a una factura de suplidor. Desvincúlalo primero.");
   if(!SPLIT)return;
   const t=S.txns.find(x=>x.id===id);if(!t)return;
   const filas=SPLIT.filas.filter(f=>Number(f.monto)>0&&f.code);
@@ -1462,7 +1465,7 @@ function renderTxns(){
   return`<div class="card card-sm" style="margin-bottom:14px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="tx-search" style="width:200px" placeholder="🔍 Buscar..." value="${escHtml(S.filterSearch)}" oninput="S.filterSearch=this.value;renderContent()"><select style="max-width:220px" onchange="S.filterCode=this.value;renderContent()"><option value="">Todas las categorías</option>${lc.map(c=>`<option value="${c.code}" ${c.code===S.filterCode?"selected":""}>${c.code} – ${escHtml(c.name)}</option>`).join("")}</select><select onchange="S.filterSign=this.value;renderContent()"><option value="" ${!S.filterSign?"selected":""}>Todos</option><option value="income" ${S.filterSign==="income"?"selected":""}>Ingresos</option><option value="expense" ${S.filterSign==="expense"?"selected":""}>Gastos</option></select><div style="flex:1"></div><button class="btn btn-purple btn-sm" onclick="aiCategorizeTxns()">🤖 Categorizar IA</button><button class="btn btn-ghost btn-sm" onclick="autoAll()">⚡ Auto</button>${hayAutoDeshacer()?`<button class="btn btn-ghost btn-sm" onclick="deshacerAuto()">↩︎ Deshacer Auto</button>`:""}<button class="btn btn-primary btn-sm" onclick="showModal('add-tx')">+ Manual</button></div></div>
   <div class="card card-sm"><div style="font-size:11px;color:var(--muted);margin-bottom:10px">${filtered.length} transacciones · <span id="ai-cat-status"></span></div><div style="overflow-x:auto"><table><thead><tr><th>Fecha</th><th>Descripción</th><th class="hide-mobile">Contraparte</th><th>Categoría</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody>${filtered.map(t=>{const opts=lc.map(c=>`<option value="${c.code}" ${c.code===t.coaCode?"selected":""}>${c.code} – ${escHtml(c.name)}</option>`).join("");return`<tr><td style="color:var(--muted);white-space:nowrap;font-size:11px">${fmtDateFull(t.date)}</td><td style="max-width:200px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(t.description)}</div>${t.note?`<div style="font-size:10px;color:var(--muted)">${escHtml(t.note)}</div>`:""}${t.isManual?'<span class="tag tag-gold">Manual</span>':""}${t.aiCategorized?'<span class="tag tag-purple">IA</span>':""}${t.kind==="transfer"?'<span class="tag" style="background:#3b82f622;color:#3b82f6">🔄 Transferencia</span>':""}${t.reconciled?'<span class="tag" style="background:#10b98122;color:#10b981">✓ Conciliada</span>':""}${t.splitOf?'<span class="tag" style="background:#8b5cf622;color:#8b5cf6">⇋ Parte de división</span>':""}</td><td class="hide-mobile" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)">${escHtml(t.counterparty)}</td><td><select style="font-size:11px;max-width:200px" onchange="updateTxCoa('${t.id}',this.value)"><option value="">Sin categoría</option>${opts}</select></td><td style="text-align:right;color:${t.amount>=0?'#10b981':'#ef4444'};font-weight:600;white-space:nowrap">${fmt(t.amount)}</td><td style="white-space:nowrap"><button onclick="showSplit('${t.id}')" title="Dividir en varias cuentas" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:13px">⇋</button>${t.isManual?`<button onclick="deleteTx('${t.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:13px">✕</button>`:""}</td></tr>`;}).join("")}${filtered.length===0?`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:30px">Sin resultados</td></tr>`:""}</tbody></table></div></div>`;
 }
-async function updateTxCoa(id,code){S.txns=S.txns.map(t=>t.id===id?{...t,coaCode:code,coaManual:true}:t);await saveTxns();updateSidebar();}
+async function updateTxCoa(id,code){if(billsDeTxn(id).length){toast("⚠️ Este pago está vinculado a una factura de suplidor. Desvincúlalo allí primero.");renderContent();return}S.txns=S.txns.map(t=>t.id===id?{...t,coaCode:code,coaManual:true}:t);await saveTxns();updateSidebar();}
 // "Auto" solo toca lo que está sin cuenta o en las genéricas, nunca lo corregido a mano,
 // por la IA o dividido. Para revisar TODO está Configuración → Recategorizar, con vista previa.
 function categoriaProtegida(t){return !!(t.reversoDe||t.coaManual||t.aiCategorized||t.splitOf||t.isManual)}
@@ -1748,7 +1751,7 @@ function buildAiContext(){
   L.push(``);
   L.push(`== RESUMEN ${S.year} ==`);
   L.push(`Ingresos ${fmt(rev)} | Gastos ${fmt(exp)} | Utilidad ${fmt(net)} | Margen ${rev>0?((net/rev)*100).toFixed(1):"0"}% | ${op.length} transacciones operativas`);
-  const transfIA=transferenciasNetas();
+  const transfIA=porIdentificar();
   if(Math.abs(transfIA)>1000)L.push(`ATENCIÓN: ${fmt(Math.abs(transfIA))} netos se movieron a cuentas que NO están cargadas. Los gastos pagados desde ahí faltan: la utilidad es una cota máxima, no un resultado. Dilo cuando hables de utilidad.`);
 
   // Mes a mes
@@ -1807,6 +1810,7 @@ function buildAiContext(){
     L.push(``);L.push(`== IMPUESTOS ==`);L.push(`El módulo fiscal de esta empresa NO está configurado. No estimes impuestos ni inventes tasas: dile al usuario que las reglas de su jurisdicción las debe confirmar con su CPA.`);
   }
 
+  if((S.bills||[]).length){const a=antiguedadPagar();L.push(`SUPLIDORES: se deben ${fmt(a.total)} en ${a.l.length} facturas; vencido ${fmt(a.l.filter(x=>x.dias>0).reduce((s,x)=>s+x.b,0))}.`);}
   if((S.cierre||{}).hasta)L.push(`LIBROS CERRADOS HASTA: ${nombreMes(S.cierre.hasta)}. No propongas cambiar movimientos de esos meses; sugiere un asiento de ajuste en un mes abierto.`);
   L.push(``);
   L.push(`== REGLAS ==`);
@@ -1858,7 +1862,7 @@ function renderSettings(){
   ${renderCompanySettings()}
   ${renderProjectSettings()}
   <div class="card"><div class="section-title">🔄 Versión</div>
-    <div style="font-size:11px;color:var(--muted);line-height:1.7;margin-bottom:10px">Versión en ejecución: <strong style="font-family:monospace;color:var(--text)">${BUILD}</strong>. Si acabas de subir cambios a GitHub y no los ves, comprueba aquí.</div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.7;margin-bottom:10px">Versión en ejecución: <strong style="color:var(--text)">${VERSION}</strong> <span style="font-family:monospace">(${BUILD})</span>. Si acabas de subir cambios a GitHub y no los ves, comprueba aquí.</div><div style="margin-bottom:12px">${NOVEDADES.map(([v,f,t],i)=>`<div style="display:flex;gap:10px;font-size:11.5px;padding:5px 0;border-top:1px solid rgba(31,41,55,.5)"><strong style="min-width:30px;color:${i?"var(--muted)":"#10b981"}">${v}</strong><span style="min-width:76px;color:var(--muted)">${f}</span><span>${t}</span></div>`).join("")}</div>
     <button class="btn btn-ghost btn-sm" onclick="checkForUpdate(false)">Comprobar si hay versión nueva</button>
   </div>
   <div class="card"><div class="section-title">📅 Años Fiscales</div><div style="display:flex;gap:10px;align-items:center;margin-bottom:14px"><input id="new-year" type="number" placeholder="2026" style="width:120px" min="2020" max="2099"><button class="btn btn-primary btn-sm" onclick="addYear()">+ Agregar</button></div><div style="display:flex;gap:8px;flex-wrap:wrap">${S.years.map(y=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.3);border-radius:8px;padding:6px 12px"><span style="font-family:var(--serif);font-size:15px;color:#3b82f6;font-weight:600">${y}</span><button onclick="removeYear(${y})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:11px">🗑</button></div>`).join("")}</div></div>
@@ -1887,7 +1891,7 @@ async function exportAllData(){
   const data={version:3,exportDate:new Date().toISOString(),company:activeCompany(),
     settings:S.settings,coa:S.coa,bankAccounts:S.bankAccounts,years:S.years,budget:S.budget,
     balanceEntries:S.balanceEntries,projects:S.projects,
-    customers:S.customers||[],products:S.products||[],invoices:S.invoices||[],journal:S.journal||[],cierre:S.cierre,transactions};
+    customers:S.customers||[],products:S.products||[],invoices:S.invoices||[],vendors:S.vendors||[],bills:S.bills||[],journal:S.journal||[],cierre:S.cierre,transactions};
   const total=Object.values(transactions).reduce((s,t)=>s+t.length,0);
   downloadFile(`ContaFlow_backup_${(activeCompany().name||"").replace(/[^\w]+/g,"_")}_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(data,null,2),"application/json");
   toast(`✅ Backup: ${S.years.length} años · ${total} transacciones · ${(S.invoices||[]).length} facturas · ${(S.customers||[]).length} clientes`);
@@ -1971,6 +1975,8 @@ async function importJSON(){
       if(data.customers){S.customers=data.customers;await saveCustomers()}
       if(data.products){S.products=data.products;await saveProducts()}
       if(data.invoices){S.invoices=data.invoices;await saveInvoices()}
+      if(data.vendors){S.vendors=data.vendors;await dbSet("vendors",S.vendors)}
+      if(data.bills){S.bills=data.bills;await dbSet("bills",S.bills)}
       if(data.journal){S.journal=data.journal;await dbSet("journal",S.journal)}
       for(const [y,txs] of Object.entries(data.transactions||{}))await dbSet(`txns:${y}`,txs.map(t=>({...t,coaCode:t.coaCode||autoCategory(t)})));
       S.allTxns={};for(const yr of S.years){const t=await dbGet(`txns:${yr}`);S.allTxns[yr]=t||[];}
@@ -3201,6 +3207,7 @@ function gastoPorCuenta(mes){
     const com=totalComisiones(S.year,mes);
     if(com){const c=cuentaComisiones();map[c]=(map[c]||0)+com}
   }
+  sumarGastoBills(map,mes);
   return sumarAsientos(map,"expense",mes);
 }
 // Las pasarelas depositan el neto: la comisión nunca aparece como salida en el banco.
@@ -3557,6 +3564,11 @@ async function importarPagos(){
 function movimientoNetoBanco(){
   return S.txns.reduce((s,t)=>s+t.amount,0);
 }
+// Lo que falta por identificar del año, descontando asientos y compras pagadas desde fuera
+function porIdentificar(){
+  const Y=String(S.year);
+  return -libroDiario(S.year).filter(e=>e.fecha.startsWith(Y)).reduce((a,e)=>a+e.lineas.reduce((b,l)=>b+(l.c==="TRANS"?l.v:0),0),0)/100;
+}
 function transferenciasNetas(){
   return S.txns.filter(t=>t.kind==="transfer").reduce((s,t)=>s+t.amount,0);
 }
@@ -3567,7 +3579,7 @@ function salidasPasivo(){
 }
 function entradasPasivo(){
   // Préstamos recibidos: entran a caja pero no son ingreso
-  const netas=salidasNoGasto();
+  const netas={};S.txns.forEach(t=>{if(t.kind!=="transfer"&&t.amount<0)netas[t.coaCode]=1});   // su devolución ya se restó allí
   return S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&!(t.reversoDe&&netas[t.coaCode]!==undefined)&&(()=>{
     const c=S.coa.find(x=>x.code===t.coaCode);
     return c&&c.type!=="revenue"&&c.type!=="expense"&&c.code!==CTA_POR_COBRAR;   // cobros de factura sí son ingreso ya reconocido
@@ -3596,8 +3608,10 @@ function cuadreResultadoCaja(){
   // y se le quitan las transferencias netas a cuentas que no están en la app.
   // Los asientos manuales no mueven el banco
   const manual=Object.values(sumarAsientos({},"revenue")).reduce((a,b)=>a+b,0)-Object.values(sumarAsientos({},"expense")).reduce((a,b)=>a+b,0);
-  const esperado=utilidad-manual-noCobrado-pasivoOut+pasivoIn+transf;
-  return {manual,utilidad,banco,transf,pasivoOut,pasivoIn,facturado,cobrado,noCobrado,devengado,
+  // Lo facturado por suplidores baja la utilidad pero no el banco; el pago sale aparte, contra Cuentas por Pagar
+  const compras=Object.values(sumarGastoBills({})).reduce((a,b)=>a+b,0);
+  const esperado=utilidad+compras-manual-noCobrado-pasivoOut+pasivoIn+transf;
+  return {compras,manual,utilidad,banco,transf,pasivoOut,pasivoIn,facturado,cobrado,noCobrado,devengado,
           esperado,sinExplicar:Math.round((banco-esperado)*100)/100};
 }
 function destinoTransferencias(){
@@ -3617,7 +3631,7 @@ function renderCuadre(){
   const fila=(lbl,val,nota,fuerte)=>`<tr>
     <td style="${fuerte?"font-weight:600":"color:var(--muted)"};padding:5px 0">${lbl}${nota?`<div style="font-size:10px;color:var(--muted);font-weight:400;line-height:1.5;margin-top:2px">${nota}</div>`:""}</td>
     <td style="text-align:right;font-variant-numeric:tabular-nums;${fuerte?"font-weight:600":""};white-space:nowrap;padding:5px 0">${fmt(val)}</td></tr>`;
-  const grave=Math.abs(q.transf)>1000;
+  const xId=porIdentificar(),grave=Math.abs(xId)>1000;
   return `<div style="max-width:880px">
   <div style="font-size:15px;font-weight:600;margin-bottom:5px">Cuadre · utilidad contra caja · ${S.year}</div>
   <div style="font-size:11px;color:var(--muted);margin-bottom:16px">Si la utilidad no se parece al dinero que se movió, la diferencia tiene que poder explicarse. Lo que no se explica aparece al final.</div>
@@ -3626,6 +3640,7 @@ function renderCuadre(){
     <table style="font-size:13px;width:100%">
       ${fila("Utilidad neta según el Estado de Resultados",q.utilidad,"",1)}
       ${q.devengado?fila("± Diferencia entre lo vendido y lo cobrado",-q.noCobrado,`Vendido sin IVU ${fmt(q.facturado)} · cobrado con IVU ${fmt(q.cobrado)}. El IVU cobrado entra a caja aunque no sea ingreso.`):""}
+      ${Math.abs(q.compras)>0.005?fila("+ Gastos registrados con factura de suplidor",q.compras,"Su pago está más abajo, en las salidas contra Cuentas por Pagar"):""}
       ${Math.abs(q.manual)>0.005?fila("− Asientos manuales",-q.manual,"Depreciación, ajustes y otros registros que no mueven el banco"):""}
       ${fila("− Salidas que no son gasto",-q.pasivoOut,perfilPR()?"Pago del préstamo, remisión de IVU, retiros":"Pago del préstamo, retiros del dueño")}
       ${fila("+ Entradas que no son ingreso",q.pasivoIn,"Préstamos recibidos y otras entradas a cuentas de balance")}
@@ -3639,7 +3654,7 @@ function renderCuadre(){
   ${grave?`<div class="card" style="margin-bottom:16px;border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.06)">
     <div style="font-size:12.5px;font-weight:600;color:var(--red);margin-bottom:6px">⚠️ Faltan cuentas por cargar</div>
     <div style="font-size:11.5px;color:var(--muted);line-height:1.75">
-      Salieron <strong>${fmt(Math.abs(q.transf))}</strong> netos hacia cuentas que no están en la app. Todo lo que se haya gastado desde ahí <strong>no aparece en tu Estado de Resultados</strong>, así que la utilidad que ves está inflada por esa cantidad — en el peor caso, entera.
+      Salieron <strong>${fmt(Math.abs(xId))}</strong> netos hacia cuentas que no están en la app y no se han identificado. Todo lo que se haya gastado desde ahí <strong>no aparece en tu Estado de Resultados</strong>, así que la utilidad que ves está inflada por esa cantidad — en el peor caso, entera.
       <br>Hasta cargar esas cuentas, la utilidad de ${S.year} es una <strong>cota máxima</strong>, no un resultado.
     </div>
   </div>`:""}
@@ -4515,6 +4530,20 @@ function libroDiario(anio){
       add(fechaCobro(f,c),`Cobro ${quien}`,"Cobro",f.id,[{c:caja?"CAJA":"DEP",v:mo-co},{c:cuentaComisiones(),v:co},{c:CTA_POR_COBRAR,v:-mo}]);
     });
   });
+  // Facturas de suplidores: el gasto o inventario nace al recibirlas
+  const cxp=cuentaCxP();
+  if(fac&&cxp)(S.bills||[]).filter(b=>b.estado==="registrada").forEach(b=>{
+    const quien=`${b.numero||"s/n"} · ${nombreVendor(b.vendorId)}`;
+    if(b.fecha<d0){
+      const v=balanceBill(b,`${ini-1}-12-31`);
+      add(d0,`Por pagar de años anteriores · ${quien}`,"Apertura",b.id,[{c:"APER",v},{c:cxp,v:-v}]);
+    }else{
+      const l=lineasBill(b);
+      add(b.fecha,`Factura de suplidor ${quien}`,"Compra",b.id,[...l,{c:cxp,v:-l.reduce((a,x)=>a+x.v,0)}]);
+    }
+    // Los pagos por banco ya entran con su transacción; aquí solo los hechos desde otra cuenta
+    (b.pagos||[]).filter(p=>!p.txnId).forEach(p=>add(p.fecha,`Pago a suplidor ${quien}`,"Pago",b.id,[{c:cxp,v:aCts(p.monto)},{c:p.cuenta,v:-aCts(p.monto)}]));
+  });
   // Banco
   const aper=new Map(S.bankAccounts.map(a=>[a.id,a.openingDate||""]));
   const perIvu=pr?new Map(ivuPagos().map(p=>[p.id,p.periodo])):new Map();
@@ -4562,6 +4591,12 @@ function pruebasLibro(diario){
     const corte=`${S.year}-12-31`;
     const demas=(S.invoices||[]).filter(f=>f.fecha&&f.fecha<=corte&&!["borrador","anulada"].includes(estadoFactura(f))).reduce((a,f)=>a+Math.min(0,balanceFacturaAl(f,corte)),0);
     p(`Cuentas por cobrar = facturas pendientes${demas<-0.005?` (menos ${fmt(-demas)} cobrados de más)`:""}`,c(m.saldos[CTA_POR_COBRAR]||0),cuentasPorCobrarAuto()+demas);
+    const cx=cuentaCxP();
+    if(cx){
+      const led=-c((diario||libroDiario(S.year)).filter(e=>!e.desc.startsWith("Saldo inicial")).reduce((a,e)=>a+e.lineas.reduce((b,l)=>b+(l.c===cx?l.v:0),0),0));
+      const ant=anticiposSuplidor(corte);
+      p(`Cuentas por pagar = facturas de suplidores${Math.abs(ant)>0.005?` (menos ${fmt(ant)} pagados sin factura)`:""}`,led,porPagar(corte)-ant);
+    }
     if(perfilPR())p("IVU por remitir = módulo de IVU",-c(CTAS_IVU.reduce((a,k)=>a+(m.saldos[k]||0),0)),ivuPorRemitirAuto().pendiente);
   }
   return P;
@@ -4610,23 +4645,299 @@ function exportDiario(){
   downloadFile(`Diario_${S.year}.csv`,csv,"text/csv");toast(`✅ ${i} entradas exportadas`);
 }
 
+
+// ═══════════════════════════════════════════════════════════
+//  COMPRAS — suplidores y sus facturas (cuentas por pagar)
+//  Al registrar: gasto o inventario contra Cuentas por Pagar.
+//  Al pagar: la transacción del banco pasa a Cuentas por Pagar, así el gasto
+//  no se cuenta dos veces. Importes de cálculo en centavos.
+// ═══════════════════════════════════════════════════════════
+let BED=null,PAGO=null;
+function cuentaCxP(){return (S.coa.find(c=>c.type==="liability"&&c.group==="payable")||{}).code||""}
+async function crearCuentaCxP(){
+  const code=["2200","2250","2260","2270"].find(c=>!S.coa.some(x=>x.code===c));
+  if(!code)return toast("⚠️ Crea en Plan de Cuentas una cuenta de pasivo del grupo payable");
+  S.coa=[...S.coa,{code,name:"Cuentas por Pagar – Suplidores",type:"liability",group:"payable"}].sort((a,b)=>String(a.code).localeCompare(String(b.code)));
+  await saveCoa();renderContent();toast(`✅ Cuenta ${code} creada`);
+}
+function nombreVendor(id){return ((S.vendors||[]).find(v=>v.id===id)||{}).name||"(suplidor borrado)"}
+const cuentasCompra=()=>S.coa.filter(c=>c.group!=="header"&&(c.type==="expense"||(c.type==="asset"&&!["bank","receivable","tax"].includes(c.group))));
+// Reparto por cuenta, en centavos. Sin crédito, el IVU es parte del costo y se reparte entre las líneas.
+function lineasBill(b){
+  const l=(b.lineas||[]).map(x=>({c:x.code,v:aCts((Number(x.cant)||0)*(Number(x.precio)||0))})),ivu=aCts(b.ivu);
+  if(ivu&&b.ivuCta)l.push({c:b.ivuCta,v:ivu});
+  else if(ivu&&l.length){
+    const sub=l.reduce((a,x)=>a+x.v,0);let q=ivu;
+    l.forEach((x,i)=>{const p=i===l.length-1?q:(sub?Math.round(ivu*x.v/sub):0);q-=p;x.v+=p});
+  }
+  return l;
+}
+const totalBill=b=>lineasBill(b).reduce((a,x)=>a+x.v,0);
+function txnPorId(id,fecha){return txnsDe(Number(String(fecha).slice(0,4))).find(t=>t.id===id)}
+// Un pago rechazado por el banco deja de contar desde la fecha en que volvió
+function pagosVivos(b,corte){
+  return (b.pagos||[]).filter(p=>{
+    if(corte&&p.fecha>corte)return false;
+    if(!p.txnId)return true;
+    const y=Number(p.fecha.slice(0,4));
+    return ![...txnsDe(y),...txnsDe(y+1)].some(t=>t.reversoDe===p.txnId&&(!corte||t.date<=corte));
+  });
+}
+function balanceBill(b,corte){return totalBill(b)-pagosVivos(b,corte).reduce((a,p)=>a+aCts(p.monto),0)}
+function estadoBill(b){
+  if(b.estado!=="registrada")return b.estado;
+  const q=balanceBill(b);
+  if(q<=0)return "pagada";
+  if((b.vence||"9999")<hoyISO())return "vencida";
+  return q<totalBill(b)?"parcial":"pendiente";
+}
+const COLOR_BILL={...EST_COLOR,pendiente:"#3b82f6"};
+function billsDeTxn(id){return (S.bills||[]).filter(b=>b.estado==="registrada"&&(b.pagos||[]).some(p=>p.txnId===id))}
+function libreDeTxn(t){return -aCts(t.amount)-(S.bills||[]).filter(b=>b.estado==="registrada").flatMap(b=>b.pagos||[]).filter(p=>p.txnId===t.id).reduce((a,p)=>a+aCts(p.monto),0)}
+function porPagar(corte){return (S.bills||[]).filter(b=>b.estado==="registrada"&&b.fecha<=corte).reduce((a,b)=>a+balanceBill(b,corte),0)/100}
+// Pagado contra Cuentas por Pagar y todavía sin aplicar a una factura
+function anticiposSuplidor(corte){
+  const cx=cuentaCxP();if(!cx)return 0;
+  let v=0;
+  for(let y=inicioLibro();y<=+corte.slice(0,4);y++)txnsDe(y).filter(t=>t.kind!=="transfer"&&t.coaCode===cx&&t.date<=corte).forEach(t=>{v-=aCts(t.amount)});
+  (S.bills||[]).filter(b=>b.estado==="registrada").forEach(b=>pagosVivos(b,corte).filter(p=>p.txnId).forEach(p=>{v-=aCts(p.monto)}));
+  return v/100;
+}
+function sumarGastoBills(map,mes){
+  if(modoFacturacion()!=="factura"||!cuentaCxP())return map;
+  (S.bills||[]).filter(b=>b.estado==="registrada"&&b.fecha.startsWith(String(S.year))&&(mes===undefined||(+b.fecha.slice(5,7)-1)===mes))
+    .forEach(b=>lineasBill(b).forEach(l=>{if((S.coa.find(c=>c.code===l.c)||{}).type==="expense")map[l.c]=(map[l.c]||0)+l.v/100}));
+  return map;
+}
+function antiguedadPagar(){
+  const hoy=hoyISO();
+  const l=(S.bills||[]).filter(b=>b.estado==="registrada"&&balanceBill(b)>0).map(f=>{const r=f.vence||f.fecha,d=Math.round(daysDiff(hoy,r));return {f,dias:r<hoy?d:-d,b:balanceBill(f)/100}}).sort((a,b)=>b.dias-a.dias);
+  const s=f=>l.filter(f).reduce((a,x)=>a+x.b,0);
+  return {l,total:s(()=>1),tramos:[["Por vencer (más de 7 días)",s(x=>x.dias<-7)],["Vence en 7 días",s(x=>x.dias<=0&&x.dias>=-7)],["Vencido 1–30",s(x=>x.dias>0&&x.dias<=30)],["Vencido 31–60",s(x=>x.dias>30&&x.dias<=60)],["Más de 60",s(x=>x.dias>60)]]};
+}
+// Pagos del banco que podrían corresponder a una factura: mismo importe, o el suplidor en la descripción
+function candidatosPago(b){
+  const bal=balanceBill(b),pal=normNombre(nombreVendor(b.vendorId)).split(" ").filter(w=>w.length>3),tot=totalBill(b);
+  return S.txns.filter(t=>t.kind!=="transfer"&&t.amount<0&&!S.txns.some(r=>r.reversoDe===t.id)&&libreDeTxn(t)>0)
+    .filter(t=>{const ty=(S.coa.find(c=>c.code===t.coaCode)||{}).type;return !t.coaCode||ty==="expense"||t.coaCode===cuentaCxP()||(ty==="asset"&&(S.coa.find(c=>c.code===t.coaCode)||{}).group==="inventory")})
+    .map(t=>{
+      const d=(new Date(t.date)-new Date(b.fecha))/864e5,m=libreDeTxn(t),desc=normNombre(`${t.description} ${t.counterparty||""}`);
+      const igual=m===bal||m===tot,nom=pal.some(w=>desc.includes(w)),cerca=d>=-15&&d<=120;
+      return {t,m,igual,fuerte:cerca&&igual,p:(igual?4:0)+(nom?3:0)+(cerca?2:0)-Math.abs(d)/400};
+    }).sort((a,b)=>b.p-a.p);
+}
+function posiblesDobles(){
+  return (S.bills||[]).filter(b=>b.estado==="registrada"&&balanceBill(b)>0&&b.fecha.startsWith(String(S.year)))
+    .map(b=>({b,c:candidatosPago(b).find(x=>x.fuerte)})).filter(x=>x.c);
+}
+async function guardarBills(){await dbSet("bills",S.bills)}
+
+function renderBills(){
+  if(!cuentaCxP())return `<div class="card" style="max-width:640px;padding:28px"><div style="font-size:13px;margin-bottom:12px">Falta la cuenta de pasivo «Cuentas por Pagar» en tu Plan de Cuentas.</div><button class="btn btn-primary btn-sm" onclick="crearCuentaCxP()">Crear la cuenta</button></div>`;
+  const a=antiguedadPagar(),Y=String(S.year),num='style="text-align:right;white-space:nowrap"';
+  const l=(S.bills||[]).filter(b=>b.fecha.startsWith(Y)).sort((x,y)=>y.fecha.localeCompare(x.fecha)),viejas=a.l.filter(x=>!x.f.fecha.startsWith(Y)).length;
+  const dob=posiblesDobles(),ant=anticiposSuplidor(`${Y}-12-31`);
+  return `<div style="max-width:1000px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Facturas de suplidores · ${Y}</div><div style="font-size:11px;color:var(--muted)">Lo que compras y lo que debes</div></div><div style="display:flex;gap:8px"><button class="btn btn-ghost btn-sm" onclick="exportBills()">⬇️ CSV</button><button class="btn btn-primary btn-sm" onclick="nuevaBill()">+ Nueva factura</button></div></div>
+  ${a.l.length?`<div class="card" style="margin-bottom:14px"><div class="section-title">Debes hoy · ${fmt(a.total)}${viejas?` <span style="font-size:10.5px;color:var(--muted)">incluye ${viejas} de otros años</span>`:""}</div><div style="display:flex;gap:10px;flex-wrap:wrap">${a.tramos.map(([n,v],i)=>`<div style="flex:1;min-width:120px"><div style="font-size:10.5px;color:var(--muted)">${n}</div><div style="font-size:14px;font-weight:600;color:${v<0.005?"var(--muted)":i===0?"#10b981":i===1?"#f59e0b":"#ef4444"}">${fmt(v)}</div></div>`).join("")}</div></div>`:""}
+  ${dob.length?`<div class="card" style="margin-bottom:14px;border-color:rgba(245,158,11,.45)"><div style="font-size:12.5px;font-weight:600;color:#f59e0b;margin-bottom:5px">⚠️ ${dob.length} ${dob.length===1?"factura parece pagada":"facturas parecen pagadas"} por el banco</div><div style="font-size:11px;color:var(--muted);margin-bottom:8px">Mientras no vincules el pago, ese gasto está contado dos veces: en la factura y en el banco.</div>
+    ${dob.map(({b,c})=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12px;padding:6px 0;border-top:1px solid rgba(31,41,55,.5)"><span>${escHtml(b.numero||"s/n")} · ${escHtml(nombreVendor(b.vendorId))} · ${fmt(c.m/100)} <span style="color:var(--muted)">↔ ${c.t.date} ${escHtml(c.t.description)}</span></span><button class="btn btn-ghost btn-sm" onclick="vincularPago('${b.id}','${escHtml(c.t.id)}')">Vincular</button></div>`).join("")}</div>`:""}
+  ${ant>0.005?`<div class="card card-sm" style="margin-bottom:14px;font-size:12px;color:#f59e0b">${fmt(ant)} pagados a suplidores sin factura aplicada. Registra la factura y vincúlala, o cambia la cuenta de esas transacciones.</div>`:""}
+  <div class="card" style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Fecha</th><th>Número</th><th>Suplidor</th><th>Vence</th><th ${num}>Total</th><th ${num}>Debe</th><th>Estado</th></tr></thead><tbody>
+  ${l.map(b=>{const e=estadoBill(b),q=b.estado==="registrada"?balanceBill(b):0;return `<tr style="cursor:pointer" onclick="verBill('${b.id}')"><td style="color:var(--muted);white-space:nowrap">${b.fecha}</td><td>${escHtml(b.numero||"—")}</td><td>${escHtml(nombreVendor(b.vendorId))}</td><td style="color:var(--muted);white-space:nowrap">${b.vence||"—"}</td><td ${num}>${fmt(totalBill(b)/100)}</td><td ${num}>${q>0?fmt(q/100):"—"}</td><td><span class="tag" style="font-size:9.5px;background:${COLOR_BILL[e]}22;color:${COLOR_BILL[e]}">${e}</span></td></tr>`}).join("")||`<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:30px">Sin facturas de suplidores en ${Y}</td></tr>`}
+  </tbody></table></div></div>`;
+}
+function exportBills(){
+  const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+  let csv="Fecha,Vence,Número,Suplidor,Total,Debe,Estado\n";
+  (S.bills||[]).filter(b=>b.fecha.startsWith(String(S.year))).forEach(b=>{csv+=`${b.fecha},${b.vence||""},${q(b.numero)},${q(nombreVendor(b.vendorId))},${(totalBill(b)/100).toFixed(2)},${((b.estado==="registrada"?balanceBill(b):0)/100).toFixed(2)},${estadoBill(b)}\n`});
+  downloadFile(`Suplidores_${S.year}.csv`,csv,"text/csv");
+}
+function nuevaBill(vid){
+  if(!(S.vendors||[]).length)return showVendor("",true);
+  const h=hoyISO(),f=h.startsWith(String(S.year))?h:`${S.year}-12-31`,v=vid||"";
+  BED={id:"",vendorId:v,numero:"",fecha:f,vence:"",nota:"",ivu:"",ivuCta:"",lineas:[{desc:"",cant:1,precio:"",code:cuentaVendor(v)}]};
+  if(v)venceVendor();
+  pintarBill();
+}
+function cuentaVendor(v){return ((S.vendors||[]).find(x=>x.id===v)||{}).code||""}
+function venceVendor(){
+  const d=Number(((S.vendors||[]).find(x=>x.id===BED.vendorId)||{}).dias);
+  if(d>=0&&BED.fecha){const x=new Date(BED.fecha+"T12:00:00");x.setDate(x.getDate()+d);BED.vence=x.toISOString().slice(0,10)}
+}
+function elegirVendor(v){
+  if(v==="__new__")return showVendor("",true);
+  BED.vendorId=v;BED.lineas.forEach(l=>{if(!l.code)l.code=cuentaVendor(v)});venceVendor();pintarBill();
+}
+function editarBill(id){const b=(S.bills||[]).find(x=>x.id===id);BED=JSON.parse(JSON.stringify(b));pintarBill()}
+function pintarBill(){
+  const ctas=cuentasCompra(),cred=S.coa.filter(c=>c.type==="asset"&&c.group==="tax");
+  openModal(`<div class="modal" style="max-width:760px"><div class="modal-title">${BED.id?"Editar factura":"Nueva factura de suplidor"}</div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+    <label style="flex:2;min-width:180px;font-size:11px;color:var(--muted)">Suplidor<select style="width:100%" onchange="elegirVendor(this.value)"><option value="">Elige</option>${(S.vendors||[]).map(v=>`<option value="${v.id}" ${v.id===BED.vendorId?"selected":""}>${escHtml(v.name)}</option>`).join("")}<option value="__new__">+ Nuevo suplidor</option></select></label>
+    <label style="flex:1;min-width:110px;font-size:11px;color:var(--muted)">Número<input style="width:100%" value="${escHtml(BED.numero||"")}" oninput="BED.numero=this.value"></label>
+    <label style="font-size:11px;color:var(--muted)">Fecha<br><input type="date" value="${BED.fecha}" onchange="BED.fecha=this.value;venceVendor();pintarBill()"></label>
+    <label style="font-size:11px;color:var(--muted)">Vence<br><input type="date" value="${BED.vence||""}" onchange="BED.vence=this.value"></label></div>
+  <div style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Descripción</th><th>Cant.</th><th>Precio</th><th>Cuenta</th><th></th></tr></thead><tbody>${BED.lineas.map((l,i)=>`<tr>
+    <td><input style="width:100%;min-width:150px" value="${escHtml(l.desc||"")}" oninput="BED.lineas[${i}].desc=this.value"></td>
+    <td><input type="number" step="any" style="width:66px" value="${l.cant}" oninput="BED.lineas[${i}].cant=this.value;totalBED()"></td>
+    <td><input type="number" step="any" style="width:96px" value="${l.precio}" oninput="BED.lineas[${i}].precio=this.value;totalBED()"></td>
+    <td><select style="max-width:210px" onchange="BED.lineas[${i}].code=this.value"><option value="">Elige</option>${ctas.map(c=>`<option value="${c.code}" ${c.code===l.code?"selected":""}>${c.code} · ${escHtml(c.name)}</option>`).join("")}</select></td>
+    <td>${BED.lineas.length>1?`<button onclick="BED.lineas.splice(${i},1);pintarBill()" style="background:none;border:none;color:var(--muted);cursor:pointer">✕</button>`:""}</td></tr>`).join("")}</tbody></table></div>
+  <button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="BED.lineas.push({desc:'',cant:1,precio:'',code:BED.lineas[BED.lineas.length-1].code});pintarBill()">+ Línea</button>
+  <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:12px"><label style="font-size:11px;color:var(--muted)">${perfilPR()?"IVU":"Impuesto"} cobrado por el suplidor<br><input type="number" step="0.01" min="0" style="width:110px" value="${BED.ivu||""}" oninput="BED.ivu=this.value;totalBED()"></label>
+    <select onchange="BED.ivuCta=this.value"><option value="">Es parte del costo</option>${cred.map(c=>`<option value="${c.code}" ${c.code===BED.ivuCta?"selected":""}>Crédito: ${c.code} · ${escHtml(c.name)}</option>`).join("")}</select><div style="flex:1;text-align:right;font-size:15px;font-weight:600" id="bed-total"></div></div>
+  <div style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.6">Mercancía para vender: elige Inventario si quieres que sea gasto al venderla, o Costo de Mercancía si la registras como gasto al comprarla. Usa siempre el mismo criterio.${cred.length?" El crédito de IVU depende del certificado de revendedor; confírmalo con tu CPA.":""}</div>
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="BED=null;closeModal()">Cancelar</button>${BED.id&&BED.estado==="registrada"?"":`<button class="btn btn-ghost" onclick="guardarBill('borrador')">Guardar borrador</button>`}<button class="btn btn-primary" onclick="guardarBill('registrada')">Registrar</button></div></div>`);
+  totalBED();
+}
+function totalBED(){const e=document.getElementById("bed-total");if(e)e.textContent=`Total ${fmt(totalBill(BED)/100)}`}
+async function guardarBill(estado){
+  if(!BED)return;
+  const b={...BED,estado,numero:String(BED.numero||"").trim(),ivu:aCts(BED.ivu)/100,lineas:BED.lineas.filter(l=>l.desc||aCts(l.precio)).map(l=>({desc:l.desc||"",cant:Number(l.cant)||0,precio:Number(l.precio)||0,code:l.code}))};
+  if(!b.vendorId)return toast("⚠️ Elige el suplidor");
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(b.fecha||""))return toast("⚠️ Falta la fecha");
+  if(b.vence&&b.vence<b.fecha)return toast("⚠️ Vence antes de la fecha de la factura");
+  if(estado==="registrada"){
+    if(enCierre(b.fecha)&&!BED.id)return toast(`🔒 ${nombreMes(b.fecha.slice(0,7))} está cerrado`);
+    if(!b.lineas.length||totalBill(b)<=0)return toast("⚠️ La factura no tiene importe");
+    if(b.lineas.some(l=>!l.code))return toast("⚠️ Cada línea necesita su cuenta");
+    if(b.ivu<0)return toast("⚠️ El IVU no puede ser negativo");
+    if(balanceBill(b)<0)return toast("⚠️ El total queda por debajo de lo ya pagado");
+  }
+  if(b.numero&&(S.bills||[]).some(x=>x.id!==b.id&&x.estado!=="anulada"&&x.vendorId===b.vendorId&&String(x.numero).toLowerCase()===b.numero.toLowerCase()))return toast(`⚠️ Ya existe la factura ${b.numero} de ese suplidor`);
+  if(!b.id){b.id=`bill_${Date.now()}`;b.pagos=[];S.bills=[...(S.bills||[]),b]}else S.bills=S.bills.map(x=>x.id===b.id?b:x);
+  await guardarBills();
+  const y=+b.fecha.slice(0,4);if(!S.years.includes(y)){S.years=[...S.years,y].sort();await saveYears()}
+  BED=null;closeModal();updateSidebar();renderContent();toast(estado==="registrada"?"✅ Factura registrada":"✅ Borrador guardado");
+}
+function verBill(id){
+  const b=(S.bills||[]).find(x=>x.id===id);if(!b)return;
+  const e=estadoBill(b),q=b.estado==="registrada"?balanceBill(b):0,viv=new Set(pagosVivos(b));
+  openModal(`<div class="modal" style="max-width:640px"><div class="modal-title">${escHtml(b.numero||"Sin número")} · ${escHtml(nombreVendor(b.vendorId))}</div>
+  <div style="font-size:12px;color:var(--muted);margin-bottom:10px">${b.fecha}${b.vence?` · vence ${b.vence}`:""} · <span style="color:${COLOR_BILL[e]}">${e}</span></div>
+  <table style="font-size:12px"><tbody>${b.lineas.map(l=>`<tr><td>${escHtml(l.desc||"—")}<div style="font-size:10px;color:var(--muted)">${escHtml(etiquetaCuenta(l.code||""))}</div></td><td style="text-align:right">${l.cant} × ${fmt(l.precio)}</td><td style="text-align:right">${fmt(l.cant*l.precio)}</td></tr>`).join("")}${b.ivu?`<tr><td colspan="2">IVU ${b.ivuCta?`(crédito, ${b.ivuCta})`:"(parte del costo)"}</td><td style="text-align:right">${fmt(b.ivu)}</td></tr>`:""}<tr style="font-weight:600"><td colspan="2">Total</td><td style="text-align:right">${fmt(totalBill(b)/100)}</td></tr></tbody></table>
+  ${(b.pagos||[]).length?`<div class="section-title" style="margin-top:14px">Pagos</div><table style="font-size:12px"><tbody>${b.pagos.map((p,i)=>{const t=p.txnId&&txnPorId(p.txnId,p.fecha);return `<tr><td style="white-space:nowrap;color:var(--muted)">${p.fecha}</td><td>${escHtml(p.txnId?(t?t.description:"transacción borrada"):`Pagado desde: ${etiquetaCuenta(p.cuenta)}`)}${viv.has(p)?"":' <span style="color:#ef4444">· devuelto por el banco</span>'}</td><td style="text-align:right">${fmt(p.monto)}</td><td>${enCierre(p.fecha)?"🔒":`<button class="btn btn-ghost btn-sm" onclick="quitarPago('${b.id}',${i})">Quitar</button>`}</td></tr>`}).join("")}</tbody></table>`:""}
+  ${q>0?`<div style="text-align:right;font-weight:600;margin-top:10px">Se debe ${fmt(q/100)}</div>`:""}
+  <div class="modal-footer">${b.estado!=="anulada"&&!enCierre(b.fecha)?`<button class="btn btn-ghost" onclick="anularBill('${b.id}')">${b.estado==="borrador"?"Eliminar":"Anular"}</button><button class="btn btn-ghost" onclick="editarBill('${b.id}')">Editar</button>`:""}<button class="btn btn-ghost" onclick="closeModal()">Cerrar</button>${q>0?`<button class="btn btn-primary" onclick="abrirPago('${b.id}')">Registrar pago</button>`:""}</div></div>`);
+}
+async function anularBill(id){
+  const b=(S.bills||[]).find(x=>x.id===id);if(!b)return;
+  if(b.estado==="borrador"){if(!confirm("¿Eliminar este borrador?"))return;S.bills=S.bills.filter(x=>x.id!==id)}
+  else{
+    if((b.pagos||[]).length)return toast("⚠️ Quita primero sus pagos");
+    if(!confirm(`¿Anular la factura ${b.numero||""} de ${nombreVendor(b.vendorId)}?`))return;
+    S.bills=S.bills.map(x=>x.id===id?{...x,estado:"anulada"}:x);
+  }
+  await guardarBills();closeModal();updateSidebar();renderContent();
+}
+function cuentasPagoExterno(){
+  return ["TRANS","CAJA",...S.coa.filter(c=>c.group!=="header"&&(c.type==="equity"||c.group==="loan"||c.code===CTA_DUENA)).map(c=>c.code)];
+}
+function abrirPago(id){
+  const b=S.bills.find(x=>x.id===id);PAGO={id,f:""};
+  const hoy=hoyISO();
+  openModal(`<div class="modal" style="max-width:700px"><div class="modal-title">Pago de ${escHtml(b.numero||"factura")} · debe ${fmt(balanceBill(b)/100)}</div>
+  <div class="section-title">Salió del banco</div><input placeholder="Buscar por descripción, fecha o monto" style="width:100%;margin-bottom:8px" oninput="PAGO.f=this.value;listaPago()"><div id="pago-lista" style="max-height:230px;overflow:auto"></div>
+  <div class="section-title" style="margin-top:16px">Se pagó desde otra cuenta</div><div style="font-size:11px;color:var(--muted);margin-bottom:8px;line-height:1.6">Para compras pagadas con una cuenta o tarjeta que no está en la app, o por el dueño. «Transferencias por identificar» descuenta el dinero que ya salió hacia esa cuenta.</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="date" id="pg-f" value="${hoy<b.fecha?b.fecha:(hoy.startsWith(b.fecha.slice(0,4))?hoy:(b.vence||b.fecha))}"><input type="number" step="0.01" id="pg-m" style="width:110px" value="${(balanceBill(b)/100).toFixed(2)}"><select id="pg-c" style="max-width:260px">${cuentasPagoExterno().map(c=>`<option value="${c}">${escHtml(etiquetaCuenta(c))}</option>`).join("")}</select><button class="btn btn-primary btn-sm" onclick="pagoExterno()">Registrar</button></div>
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="verBill('${id}')">Volver</button></div></div>`);
+  listaPago();
+}
+function listaPago(){
+  const b=S.bills.find(x=>x.id===PAGO.id),f=PAGO.f.toLowerCase().replace(/[$,]/g,""),el=document.getElementById("pago-lista");if(!el)return;
+  const l=candidatosPago(b).filter(x=>!f||`${x.t.date} ${x.t.description} ${(x.m/100).toFixed(2)}`.toLowerCase().includes(f)).slice(0,40);
+  el.innerHTML=`<table style="font-size:12px"><tbody>${l.map(x=>`<tr><td style="color:var(--muted);white-space:nowrap">${x.t.date}</td><td>${escHtml(x.t.description)}${x.igual?' <span class="tag" style="font-size:9px;background:#10b98122;color:#10b981">mismo importe</span>':""}</td><td style="text-align:right">${fmt(x.m/100)}</td><td><button class="btn btn-ghost btn-sm" onclick="vincularPago('${b.id}','${escHtml(x.t.id)}')">Vincular</button></td></tr>`).join("")||`<tr><td style="color:var(--muted);padding:12px">Ninguna transacción de ${S.year} coincide</td></tr>`}</tbody></table>`;
+}
+async function vincularPago(id,tid){
+  const b=S.bills.find(x=>x.id===id),t=S.txns.find(x=>x.id===tid),cx=cuentaCxP();if(!b||!t)return;
+  const m=Math.min(libreDeTxn(t),balanceBill(b));if(m<=0)return toast("⚠️ No queda nada por aplicar");
+  if(enCierre(t.date))return toast(`🔒 El pago es de ${nombreMes(t.date.slice(0,7))}, que está cerrado`);
+  const sobra=libreDeTxn(t)-m;
+  if(sobra>0&&!confirm(`El pago es de ${fmt(libreDeTxn(t)/100)} y la factura debe ${fmt(m/100)}. Los ${fmt(sobra/100)} restantes quedarán como pagados sin factura. ¿Continuar?`))return;
+  const prev=(S.bills.flatMap(x=>x.pagos||[]).find(p=>p.txnId===tid)||{}).antes??(t.coaCode||"");
+  S.txns=S.txns.map(x=>x.id===tid?{...x,coaCode:cx,coaManual:true}:x);await saveTxns();
+  S.bills=S.bills.map(x=>x.id===id?{...x,pagos:[...(x.pagos||[]),{fecha:t.date,monto:m/100,txnId:tid,antes:prev}]}:x);await guardarBills();
+  closeModal();updateSidebar();renderContent();toast(`✅ ${fmt(m/100)} aplicados. El gasto ya solo cuenta en la factura.`);
+}
+async function pagoExterno(){
+  const b=S.bills.find(x=>x.id===PAGO.id),f=document.getElementById("pg-f").value,m=aCts(document.getElementById("pg-m").value),c=document.getElementById("pg-c").value;
+  if(!f||m<=0)return toast("⚠️ Faltan la fecha o el monto");
+  if(m>balanceBill(b))return toast("⚠️ Es más de lo que se debe");
+  if(enCierre(f))return toast(`🔒 ${nombreMes(f.slice(0,7))} está cerrado`);
+  S.bills=S.bills.map(x=>x.id===b.id?{...x,pagos:[...(x.pagos||[]),{fecha:f,monto:m/100,cuenta:c}]}:x);
+  await guardarBills();updateSidebar();renderContent();verBill(b.id);toast("✅ Pago registrado");
+}
+async function quitarPago(id,i){
+  const b=S.bills.find(x=>x.id===id),p=b.pagos[i];
+  if(!confirm(`¿Quitar el pago de ${fmt(p.monto)}?${p.txnId?" La transacción vuelve a su cuenta anterior.":""}`))return;
+  const queda=S.bills.map(x=>x.id===id?{...x,pagos:x.pagos.filter((_,k)=>k!==i)}:x);
+  if(p.txnId&&!queda.some(x=>(x.pagos||[]).some(q=>q.txnId===p.txnId))){
+    const y=+p.fecha.slice(0,4),l=txnsDe(y).map(t=>t.id===p.txnId||t.reversoDe===p.txnId?{...t,coaCode:p.antes||""}:t);
+    if(y===Number(S.year)){S.txns=l;await saveTxns()}else{S.allTxns[y]=l;await dbSet(`txns:${y}`,l)}
+  }
+  S.bills=queda;await guardarBills();updateSidebar();renderContent();verBill(id);
+}
+function renderVendors(){
+  const l=[...(S.vendors||[])].sort((a,b)=>a.name.localeCompare(b.name)),Y=String(S.year),num='style="text-align:right"';
+  const reg=v=>(S.bills||[]).filter(b=>b.vendorId===v&&b.estado==="registrada");
+  return `<div style="max-width:900px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><div style="font-size:15px;font-weight:600">Suplidores</div><button class="btn btn-primary btn-sm" onclick="showVendor('')">+ Nuevo suplidor</button></div>
+  <div class="card" style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Suplidor</th><th>Cuenta habitual</th><th ${num}>Plazo</th><th ${num}>Comprado ${Y}</th><th ${num}>Se le debe</th></tr></thead><tbody>${l.map(v=>`<tr style="cursor:pointer" onclick="showVendor('${v.id}')"><td>${escHtml(v.name)}<div style="font-size:10px;color:var(--muted)">${escHtml([v.email,v.tel].filter(Boolean).join(" · "))}</div></td><td style="color:var(--muted)">${v.code?escHtml(etiquetaCuenta(v.code)):"—"}</td><td ${num}>${v.dias===""||v.dias==null?"—":`${v.dias} días`}</td><td ${num}>${fmt(reg(v.id).filter(b=>b.fecha.startsWith(Y)).reduce((a,b)=>a+totalBill(b),0)/100)}</td><td ${num}>${fmt(reg(v.id).reduce((a,b)=>a+Math.max(0,balanceBill(b)),0)/100)}</td></tr>`).join("")||`<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:30px">Todavía no hay suplidores</td></tr>`}</tbody></table></div></div>`;
+}
+function showVendor(id,luego){
+  const v=(S.vendors||[]).find(x=>x.id===id)||{name:"",email:"",tel:"",dias:"",code:"",nota:""};
+  const c=(k,l,t="text")=>`<label style="display:block;font-size:11px;color:var(--muted);margin-bottom:9px">${l}<input id="vd-${k}" type="${t}" style="width:100%" value="${escHtml(String(v[k]??""))}"></label>`;
+  openModal(`<div class="modal"><div class="modal-title">${id?"Editar suplidor":"Nuevo suplidor"}</div>${c("name","Nombre")}${c("email","Email","email")}${c("tel","Teléfono")}${c("dias","Plazo de pago en días","number")}
+  <label style="display:block;font-size:11px;color:var(--muted);margin-bottom:9px">Cuenta habitual<select id="vd-code" style="width:100%"><option value="">Ninguna</option>${cuentasCompra().map(x=>`<option value="${x.code}" ${x.code===v.code?"selected":""}>${x.code} · ${escHtml(x.name)}</option>`).join("")}</select></label>${c("nota","Nota")}
+  <div class="modal-footer">${id?`<button class="btn btn-ghost" onclick="borrarVendor('${id}')">Eliminar</button>`:""}<button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarVendor('${id}',${!!luego})">Guardar</button></div></div>`);
+}
+async function guardarVendor(id,luego){
+  const g=k=>document.getElementById("vd-"+k).value.trim(),v={id:id||`ven_${Date.now()}`,name:g("name"),email:g("email"),tel:g("tel"),dias:g("dias")===""?"":Math.max(0,parseInt(g("dias"),10)||0),code:g("code"),nota:g("nota")};
+  if(!v.name)return toast("⚠️ Falta el nombre");
+  if((S.vendors||[]).some(x=>x.id!==v.id&&normNombre(x.name)===normNombre(v.name)))return toast("⚠️ Ya existe un suplidor con ese nombre");
+  S.vendors=id?S.vendors.map(x=>x.id===id?v:x):[...(S.vendors||[]),v];
+  await dbSet("vendors",S.vendors);renderContent();
+  if(luego){if(BED)elegirVendor(v.id);else nuevaBill(v.id)}else closeModal();
+}
+async function borrarVendor(id){
+  if((S.bills||[]).some(b=>b.vendorId===id))return toast("⚠️ Tiene facturas: no se puede eliminar");
+  if(!confirm("¿Eliminar este suplidor?"))return;
+  S.vendors=S.vendors.filter(v=>v.id!==id);await dbSet("vendors",S.vendors);closeModal();renderContent();
+}
+// Inventario: se compara lo contado con el libro y la diferencia va al costo, como asiento por revisar
+function ajusteInventario(){
+  const m=mayorAl(S.year),cs=S.coa.filter(c=>c.type==="asset"&&c.group==="inventory");
+  openModal(`<div class="modal" style="max-width:560px"><div class="modal-title">Ajustar inventario al 31 dic ${S.year}</div><div style="font-size:11.5px;color:var(--muted);margin-bottom:12px;line-height:1.6">Escribe el costo de lo que contaste. La diferencia con el libro pasa a Costo de Mercancía.</div>
+  <table style="font-size:12px"><thead><tr><th>Cuenta</th><th style="text-align:right">En libros</th><th>Contado</th></tr></thead><tbody>${cs.map(c=>`<tr><td>${c.code} · ${escHtml(c.name)}</td><td style="text-align:right">${fmt((m.saldos[c.code]||0)/100)}</td><td><input type="number" step="0.01" min="0" class="inv-c" data-c="${c.code}" data-s="${m.saldos[c.code]||0}" style="width:120px"></td></tr>`).join("")}</tbody></table>
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="prepararAjuste()">Preparar asiento</button></div></div>`);
+}
+function prepararAjuste(){
+  const l=[];let t=0;
+  document.querySelectorAll(".inv-c").forEach(e=>{if(e.value==="")return;const d=aCts(e.value)-Number(e.dataset.s);if(!d)return;t+=d;l.push({code:e.dataset.c,debe:d>0?(d/100).toFixed(2):"",haber:d<0?(-d/100).toFixed(2):""})});
+  if(!l.length)return toast("No hay diferencias que ajustar");
+  const cg=(S.coa.find(c=>c.code==="5010"&&c.type==="expense")||S.coa.find(c=>c.type==="expense"&&esCogs(c.code))||{}).code||"";
+  if(t)l.push({code:cg,debe:t<0?(-t/100).toFixed(2):"",haber:t>0?(t/100).toFixed(2):""});
+  ASI={fecha:`${S.year}-12-31`,desc:"Ajuste de inventario según conteo",lineas:l};pintarAsiento();
+}
+
 // ═══ ASIENTOS MANUALES ═══
 let ASI=null;
 const hoyISO=()=>{const d=new Date();return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`};
 // Banco, por cobrar e IVU se llevan solos desde sus módulos: un asiento ahí los desharía
 function cuentasAsiento(){
-  const no=new Set([CTA_POR_COBRAR,...(perfilPR()?CTAS_IVU:[])]);
+  const no=new Set([CTA_POR_COBRAR,cuentaCxP(),...(perfilPR()?CTAS_IVU:[])]);
   return [...S.coa.filter(c=>!["header","bank","credit"].includes(c.group)||(c.group==="bank"&&!["asset","liability"].includes(c.type))).filter(c=>!no.has(c.code)).map(c=>c.code),"TRANS","APER"];
 }
 function usosCuenta(code){
   return Object.values(S.allTxns).flat().filter(t=>t.coaCode===code).length
     +(S.invoices||[]).filter(f=>(f.lineas||[]).some(l=>l.coaCode===code)).length
-    +(S.journal||[]).filter(a=>a.lineas.some(l=>l.code===code)).length;
+    +(S.journal||[]).filter(a=>a.lineas.some(l=>l.code===code)).length
+    +(S.bills||[]).filter(b=>b.lineas.some(l=>l.code===code)||b.ivuCta===code||(b.pagos||[]).some(p=>p.cuenta===code)).length
+    +(code===cuentaCxP()?(S.bills||[]).length:0);
 }
 function renderAsientos(){
   const l=(S.journal||[]).filter(a=>String(a.fecha).startsWith(String(S.year))).sort((a,b)=>b.fecha.localeCompare(a.fecha)||b.numero.localeCompare(a.numero));
   const rev=new Set((S.journal||[]).map(a=>a.reversaDe).filter(Boolean));
-  return `<div style="max-width:900px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Asientos manuales · ${S.year}</div><div style="font-size:11px;color:var(--muted)">Para lo que no pasa por el banco: depreciación, aportaciones, ajustes, o identificar transferencias</div></div><button class="btn btn-primary btn-sm" onclick="nuevoAsiento()">+ Nuevo asiento</button></div>
+  return `<div style="max-width:900px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Asientos manuales · ${S.year}</div><div style="font-size:11px;color:var(--muted)">Para lo que no pasa por el banco: depreciación, aportaciones, ajustes, o identificar transferencias</div></div><div style="display:flex;gap:8px">${S.coa.some(c=>c.group==="inventory"&&c.type==="asset")?`<button class="btn btn-ghost btn-sm" onclick="ajusteInventario()">📦 Ajustar inventario</button>`:""}<button class="btn btn-primary btn-sm" onclick="nuevoAsiento()">+ Nuevo asiento</button></div></div>
   ${l.map(a=>`<div class="card card-sm" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div style="font-size:12.5px;font-weight:600">${escHtml(a.numero)} · ${escHtml(a.desc)} <span style="color:var(--muted);font-weight:400">${a.fecha}</span>${rev.has(a.id)?' <span class="tag tag-gold" style="font-size:9px">revertido</span>':""}${enCierre(a.fecha)?" 🔒":""}</div><div style="display:flex;gap:6px">${a.reversaDe||rev.has(a.id)?"":`<button class="btn btn-ghost btn-sm" onclick="revertirAsiento('${a.id}')">Revertir</button>`}${enCierre(a.fecha)||rev.has(a.id)?"":`<button class="btn btn-ghost btn-sm" onclick="borrarAsiento('${a.id}')">Eliminar</button>`}</div></div>
   <table style="font-size:12px;margin-top:6px"><tbody>${a.lineas.map(x=>`<tr><td style="padding-left:${Number(x.haber)?26:8}px">${escHtml(etiquetaCuenta(x.code))}</td><td style="text-align:right;width:120px">${Number(x.debe)?fmt(Number(x.debe)):""}</td><td style="text-align:right;width:120px">${Number(x.haber)?fmt(Number(x.haber)):""}</td></tr>`).join("")}</tbody></table></div>`).join("")||`<div class="card" style="text-align:center;padding:34px;color:var(--muted);font-size:12.5px">Sin asientos manuales en ${S.year}. Los de banco, facturas y cobros se generan solos: están en Libros.</div>`}</div>`;
 }
@@ -4690,6 +5001,12 @@ function huellaCerrada(key,val){
   const l=val||[],J=JSON.stringify,m=new Map();
   if(/^txns:/.test(key))l.filter(t=>enCierre(t.date)).forEach(t=>m.set(t.id,J([t.date,aCts(t.amount),t.coaCode||"",t.kind||"",t.accountId||""])));
   else if(key==="journal")l.filter(a=>enCierre(a.fecha)).forEach(a=>m.set(a.id,J([a.fecha,a.desc,a.lineas])));
+  else if(key==="bills")l.forEach(b=>{
+    if(b.estado!=="registrada")return;
+    if(enCierre(b.fecha))m.set(b.id,J([b.fecha,b.vendorId,b.lineas.map(x=>[Number(x.cant)||0,Number(x.precio)||0,x.code]),aCts(b.ivu),b.ivuCta||""]));
+    const c=(b.pagos||[]).filter(p=>enCierre(p.fecha)).map(p=>J([p.fecha,aCts(p.monto),p.txnId||"",p.cuenta||""])).sort();
+    if(c.length)m.set(b.id+"|p",J(c));
+  });
   else if(key==="balanceEntries")l.filter(e=>enCierre(`${e.year}-12-31`)).forEach(e=>m.set(e.id,J([e.name,e.type,e.amount])));
   else if(key==="invoices")l.forEach(f=>{
     if(["borrador","anulada"].includes(f.estado))return;
@@ -4700,7 +5017,7 @@ function huellaCerrada(key,val){
   return m;
 }
 async function guardiaCierre(key,val){
-  if(!(S.cierre||{}).hasta||!/^(txns:|journal$|invoices$|balanceEntries$)/.test(key))return;
+  if(!(S.cierre||{}).hasta||!/^(txns:|journal$|invoices$|bills$|balanceEntries$)/.test(key))return;
   const prev=await idbGet(coKey(key)),a=huellaCerrada(key,prev),b=huellaCerrada(key,val);
   if(a.size===b.size&&[...a].every(([k,v])=>b.get(k)===v))return;
   // Se descarta el cambio y se vuelve a lo último guardado
@@ -4724,6 +5041,7 @@ function revisionCierre(ym){
     r(!dv,dv?`${dv} devoluciones sin aplicar`:"Devoluciones aplicadas","reconcile");
     r(!a&&!b,a||b?`${a} depósitos sin cobro y ${b} cobros sin depósito`:"Cobros conciliados con el banco","reconcile");
   }
+  if(modoFacturacion()==="factura"){const d=posiblesDobles().filter(x=>en(x.b.fecha)).length;r(!d,d?`${d} facturas de suplidores con un posible pago sin vincular`:"Facturas de suplidores vinculadas a sus pagos","bills")}
   const meses=Array.from({length:+ym.slice(5,7)},(_,i)=>i).filter(i=>!S.txns.some(t=>getTxMonth(t)===i)).map(i=>MONTHS[i]);
   r(!meses.length,meses.length?`Sin transacciones en: ${meses.join(", ")}`:"Hay transacciones en todos los meses","txns");
   return R;
@@ -5046,11 +5364,20 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.3"; //@build
+const BUILD="2026-12-16.4"; //@build
+// Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
+const NOVEDADES=[
+  ["2.4","16 dic 2026","Suplidores, facturas de compra y cuentas por pagar. Ajuste de inventario."],
+  ["2.3","16 dic 2026","Libros de doble partida, asientos manuales y cierre de periodos."],
+  ["2.2","16 dic 2026","Préstamos entre años, pagos devueltos, IVU por periodo y antigüedad de cobros."],
+  ["2.1","16 dic 2026","Una sola utilidad, comisiones en el P&L, trabajo sin conexión y sincronización más segura."],
+  ["2.0","18 sep 2026","Versión inicial con varias empresas, facturación e IVU."],
+];
+const VERSION=NOVEDADES[0][0];
 
 function pintarVersion(){
   const el=document.querySelector(".logo-ver");
-  if(el)el.textContent=`v2.0 · ${BUILD}`;
+  if(el)el.textContent=`v${VERSION}`;if(el)el.title=`Compilación ${BUILD}`;document.title=`ContaFlow v${VERSION}`;
 }
 
 function mostrarAvisoVersion(nueva){
@@ -5252,7 +5579,7 @@ function renderIvu(){
 
 function renderContent(){
   const el=document.getElementById("content");
-  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
+  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),bills:renderBills,vendors:renderVendors,libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
   const banner=(S.tab==="settings")?"":taxAlertBanner();
   el.innerHTML=banner+(map[S.tab]||renderDashboard)();
 }
