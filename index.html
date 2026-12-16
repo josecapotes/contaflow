@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.6.1</title>
+<title>ContaFlow v2.7</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -175,7 +175,7 @@ label{font-size:11px;color:var(--muted);display:block;margin-bottom:4px}
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.6.1</div>
+      <div class="logo-ver">v2.7</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -452,6 +452,7 @@ const TABS=[
   {id:"cobros",icon:"💵",label:"Cobros",s:"ventas",fact:1},
   {id:"bills",icon:"📥",label:"Facturas de suplidores",s:"compras",when:()=>modoFacturacion()==="factura"},
   {id:"prestamos",icon:"💳",label:"Pagado por la dueña",s:"compras",when:()=>modoFacturacion()==="factura"},
+  {id:"fijos",icon:"📆",label:"Pagos fijos",s:"compras",when:()=>modoFacturacion()==="factura"},
   {id:"vendors",icon:"🚚",label:"Suplidores",s:"compras",when:()=>modoFacturacion()==="factura"},
   {id:"txns",icon:"💳",label:"Transacciones",s:"datos"},
   {id:"duena",icon:"👤",label:"Cuenta del dueño",s:"datos",when:()=>hayCuentaDueno(),labelFn:()=>nombreCuentaDueno()},
@@ -4991,7 +4992,7 @@ function renderPrestamos(){
   <div class="card" style="margin-bottom:14px;border-color:${mas?"rgba(245,158,11,.45)":"var(--border)"}"><div style="font-size:11px;color:var(--muted)">${debe?`La empresa le debe a ${escHtml(p.name)}`:mas?`${escHtml(p.name)} recibió de más`:"Estado"}</div><div style="font-size:24px;font-weight:600;color:${debe?"#ef4444":mas?"#f59e0b":"#10b981"}">${debe||mas?fmt(Math.abs(q.saldo)):"Al día"}</div>
     ${debe?`<div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:12px">${Object.entries(q.porMedio).map(([k,v])=>`<span><span style="color:var(--muted)">${escHtml(k)}</span> <strong>${fmt(v/100)}</strong></span>`).join("")}</div>`:""}
     ${mas?`<div style="font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:6px">Se le transfirió más que las compras registradas. Registra las compras que falten con su recibo. Lo que no tenga recibo es retiro: baja el patrimonio, no la utilidad.</div><button class="btn btn-ghost btn-sm" style="margin-top:9px" onclick="pasarARetiro('${p.code}')">Pasar lo que queda a retiros</button>`:""}</div>
-  ${mov.length?`<div class="card" style="margin-bottom:14px;border-color:rgba(59,130,246,.4)"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div style="flex:1;min-width:260px"><div style="font-size:12.5px;font-weight:600;color:#3b82f6">${mov.length} transferencias con otras cuentas sin clasificar</div><div style="font-size:11px;color:var(--muted);margin-top:4px;line-height:1.6">El banco usa el mismo texto para cuentas distintas. ${seg.length?`${seg.length} tienen una terminación conocida.`:"Estas no traen la terminación de la cuenta: búscala en el estado de cuenta en PDF."}</div></div>${seg.length?`<button class="btn btn-primary btn-sm" onclick="clasificarPorFin()">Clasificar las ${seg.length} conocidas</button>`:""}</div>
+  ${mov.length?`<div class="card" style="margin-bottom:14px;border-color:rgba(59,130,246,.4)"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div style="flex:1;min-width:260px"><div style="font-size:12.5px;font-weight:600;color:#3b82f6">${mov.length} transferencias con otras cuentas sin clasificar</div><div style="font-size:11px;color:var(--muted);margin-top:4px;line-height:1.6">El banco usa el mismo texto para cuentas distintas. ${seg.length?`${seg.length} tienen una terminación conocida.`:"Estas no traen la terminación de la cuenta: lee el estado de cuenta en PDF y la app la busca."}</div></div><button class="btn btn-${seg.length?"ghost":"primary"} btn-sm" onclick="abrirLector()">📄 Leer estado de cuenta</button>${seg.length?`<button class="btn btn-primary btn-sm" onclick="clasificarPorFin()">Clasificar las ${seg.length} conocidas</button>`:""}</div>
     <div style="max-height:240px;overflow:auto;margin-top:9px"><table style="font-size:11.5px"><tbody>${[...mov].sort((a,b)=>a.date.localeCompare(b.date)).map(t=>{const f=finDe(t);return `<tr><td style="color:var(--muted);white-space:nowrap">${t.date}</td><td>${escHtml(t.description)}</td><td style="color:var(--muted)">${f?`••${f}`:""}</td><td ${num}>${fmt(t.amount)}</td><td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" onclick="clasificarMov('${escHtml(t.id)}','${p.code}')">${escHtml(p.name)}</button>${renta&&t.amount<0?` <button class="btn btn-ghost btn-sm" onclick="clasificarMov('${escHtml(t.id)}','${renta}')">Renta</button>`:""}</td></tr>`}).join("")}</tbody></table></div></div>`:""}
   <div class="card" style="overflow-x:auto;margin-bottom:14px"><div class="section-title">Compras, dinero prestado y ajustes</div><table style="font-size:12px"><thead><tr><th>Fecha</th><th>Concepto</th><th>Pagado con</th><th ${num}>Monto</th><th ${num}>Falta reponer</th><th ${num}>Días</th></tr></thead><tbody>
   ${[...q.cargos].reverse().map(c=>`<tr ${c.b?`style="cursor:pointer" onclick="verBill('${c.b.id}')"`:""}><td style="color:var(--muted);white-space:nowrap">${c.e.fecha}</td><td>${escHtml(c.b?`${nombreVendor(c.b.vendorId)} · ${c.b.lineas.map(l=>l.desc).filter(Boolean).join(", ")||c.b.numero||""}`:c.e.desc)}</td><td style="color:var(--muted)">${escHtml(c.medio||"—")}</td><td ${num}>${fmt(c.m/100)}</td><td ${num}>${c.falta?`<span style="color:#ef4444">${fmt(c.falta/100)}</span>`:'<span style="color:#10b981">repuesto</span>'}</td><td ${num}>${c.falta?Math.max(0,Math.round(daysDiff(hoy,c.e.fecha))):"—"}</td></tr>`).join("")||`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">Sin compras registradas</td></tr>`}</tbody></table>
@@ -5055,16 +5056,16 @@ function pasarARetiro(code){
   ASI={fecha:h.startsWith(String(S.year))?h:`${S.year}-12-31`,desc:`Retiros de ${S.lenders.find(x=>x.code===code).name} sin compra que los respalde`,lineas:[{code:r,debe:m,haber:""},{code,debe:"",haber:m}]};
   pintarAsiento();
 }
-function nuevaCompraPers(code){
+function nuevaCompraPers(code,pre={}){
   const h=hoyISO(),p=S.lenders.find(x=>x.code===code);
   const cod=["1200","5010"].find(c=>cuentasCompra().some(x=>x.code===c))||"";
-  CP={code,fecha:h.startsWith(String(S.year))?h:`${S.year}-12-31`,sup:"",desc:"",monto:"",medio:(p.medios||"").split(", ")[0]||"",cta:cod,num:""};
-  openModal(`<div class="modal" style="max-width:520px"><div class="modal-title">Compra con tarjeta de ${escHtml(p.name)}</div>
-  <div style="display:flex;gap:10px"><label style="flex:1;font-size:11px;color:var(--muted)">Fecha<input type="date" style="width:100%" value="${CP.fecha}" onchange="CP.fecha=this.value"></label><label style="flex:1;font-size:11px;color:var(--muted)">Total pagado<input type="number" step="0.01" min="0" style="width:100%" oninput="CP.monto=this.value"></label></div>
+  CP={code,fecha:h.startsWith(String(S.year))?h:`${S.year}-12-31`,sup:"",desc:"",monto:"",medio:(p.medios||"").split(", ")[0]||"",cta:cod,num:"",...pre};
+  openModal(`<div class="modal" style="max-width:520px"><div class="modal-title">Pagado por ${escHtml(p.name)}</div>
+  <div style="display:flex;gap:10px"><label style="flex:1;font-size:11px;color:var(--muted)">Fecha<input type="date" style="width:100%" value="${CP.fecha}" onchange="CP.fecha=this.value"></label><label style="flex:1;font-size:11px;color:var(--muted)">Total pagado<input type="number" step="0.01" min="0" style="width:100%" value="${escHtml(CP.monto)}" oninput="CP.monto=this.value"></label></div>
   <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Pagado con<input list="cp-med" style="width:100%" value="${escHtml(CP.medio)}" onfocus="this.select()" oninput="CP.medio=this.value"><datalist id="cp-med">${(p.medios||"").split(", ").filter(Boolean).map(m=>`<option value="${escHtml(m)}">`).join("")}</datalist></label>
-  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Dónde compró<input list="cp-sup" style="width:100%" placeholder="Alibaba" oninput="CP.sup=this.value"><datalist id="cp-sup">${(S.vendors||[]).map(v=>`<option value="${escHtml(v.name)}">`).join("")}</datalist></label>
-  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Qué compró<input style="width:100%" placeholder="Máquina láser" oninput="CP.desc=this.value"></label>
-  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Tipo<select style="width:100%" onchange="CP.cta=this.value">${cuentasCompra().map(c=>`<option value="${c.code}" ${c.code===cod?"selected":""}>${c.code} · ${escHtml(c.name)}</option>`).join("")}${S.coa.some(c=>c.code==="1500")?"":`<option value="__eq__">Equipo para uso de la empresa (crea la cuenta 1500)</option>`}</select></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Dónde compró<input list="cp-sup" style="width:100%" placeholder="Alibaba" value="${escHtml(CP.sup)}" oninput="CP.sup=this.value"><datalist id="cp-sup">${(S.vendors||[]).map(v=>`<option value="${escHtml(v.name)}">`).join("")}</datalist></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Qué compró<input style="width:100%" placeholder="Máquina láser" value="${escHtml(CP.desc)}" oninput="CP.desc=this.value"></label>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Tipo<select style="width:100%" onchange="CP.cta=this.value">${cuentasCompra().map(c=>`<option value="${c.code}" ${c.code===CP.cta?"selected":""}>${c.code} · ${escHtml(c.name)}</option>`).join("")}${S.coa.some(c=>c.code==="1500")?"":`<option value="__eq__">Equipo para uso de la empresa (crea la cuenta 1500)</option>`}</select></label>
   <label style="display:block;font-size:11px;color:var(--muted);margin-top:10px">Número de orden o recibo, si lo hay<input style="width:100%" oninput="CP.num=this.value"></label>
   <div style="font-size:10.5px;color:var(--muted);margin-top:9px;line-height:1.6">Solo compras para la empresa. Si el banco de la empresa ya pagó esta compra, no la registres aquí.</div>
   <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarCompraPers()">Guardar</button></div></div>`);
@@ -5087,6 +5088,202 @@ async function guardarCompraPers(){
   S.bills=[...(S.bills||[]),b];await guardarBills();
   const y=+CP.fecha.slice(0,4);if(!S.years.includes(y)){S.years=[...S.years,y].sort();await saveYears()}
   CP=null;closeModal();updateSidebar();renderContent();toast("✅ Compra registrada como préstamo a la empresa");
+}
+
+// ═══════════════════════════════════════════════════════════
+//  PAGOS FIJOS
+//  Solo lee lo que ya está en los libros: no guarda importes aparte.
+//  settings.pagosFijos=[{id,name,code,clave,monto,cada,mes:{ref:"AAAA-MM"},no:{"AAAA-MM":1}}]
+// ═══════════════════════════════════════════════════════════
+function pagosFijos(){
+  if(Array.isArray(S.settings.pagosFijos))return S.settings.pagosFijos;
+  const c=re=>S.coa.find(x=>x.type==="expense"&&x.group!=="header"&&re.test(x.name));
+  return [["renta",/renta|alquiler/i,1],["luz",/\bluz\b|utilidades|electricidad/i,1],["seguro",/seguro/i,12]]
+    .map(([id,re,cada])=>{const x=c(re);return x?{id,name:x.name,code:x.code,clave:"",monto:"",cada}:null}).filter(Boolean);
+}
+async function guardarFijos(l){S.settings={...S.settings,pagosFijos:l};await saveSettings();renderContent()}
+// Todo lo pagado de un fijo en el año: quién, cuánto y a qué mes corresponde
+function movsFijo(f){
+  const Y=String(S.year),R=[],cl=normNombre(f.clave||""),va=t=>!cl||normNombre(t).includes(cl);
+  const add=(ref,fecha,m,quien,txt)=>{const ym=(f.mes||{})[ref]||fecha.slice(0,7);if(ym.startsWith(Y)&&m)R.push({ref,fecha,ym,m,quien,txt})};
+  S.txns.filter(t=>t.kind!=="transfer"&&t.coaCode===f.code&&va(`${t.description||""} ${t.counterparty||""} ${t.note||""}`)).forEach(t=>add(t.id,t.date,-aCts(t.amount),"",t.description));
+  (S.bills||[]).filter(b=>b.estado==="registrada"&&b.lineas.some(l=>l.code===f.code)&&va(`${nombreVendor(b.vendorId)} ${b.lineas.map(l=>l.desc).join(" ")}`)).forEach(b=>{
+    const tot=totalBill(b),parte=lineasBill(b).filter(x=>x.c===f.code).reduce((a,x)=>a+x.v,0);if(!tot)return;
+    const g={};pagosVivos(b).forEach(p=>{const q=((S.lenders||[]).find(l=>l.code===p.cuenta)||{}).name||"";g[q]=(g[q]||0)+aCts(p.monto)});
+    Object.entries(g).forEach(([q,v])=>add(b.id,b.fecha,Math.round(v*parte/tot),q,nombreVendor(b.vendorId)));
+  });
+  return R.sort((a,b)=>a.fecha.localeCompare(b.fecha));
+}
+function mesesFijo(f){
+  const mv=movsFijo(f),cada=Number(f.cada)||1,act=hoyISO().slice(0,7);
+  return Array.from({length:12},(_,i)=>{
+    const ym=`${S.year}-${p2(i+1)}`,l=mv.filter(x=>x.ym===ym),m=l.reduce((a,x)=>a+x.m,0);
+    const ini=Math.floor(i/cada)*cada,fin=Math.min(11,ini+cada-1);
+    const cubierto=mv.some(x=>{const k=+x.ym.slice(5,7)-1;return k>=ini&&k<=fin&&x.m>0});
+    let est="nada";
+    if(m>0)est=l.every(x=>x.quien)?"persona":l.some(x=>x.quien)?"mixto":"empresa";
+    else if((f.no||{})[ym])est="no";
+    else if(ym>act)est="futuro";
+    else if(!cubierto&&i===fin)est=ym===act?"curso":S.txns.some(t=>t.date.startsWith(ym))?"falta":"vacio";
+    return {i,ym,m,l,est,poco:m>0&&aCts(f.monto)>0&&m<aCts(f.monto)};
+  });
+}
+// Transferencias sin clasificar de ese mes que se parecen al pago. Es una pista: decide el usuario.
+function posiblesFijo(f,ym){
+  const ref=aCts(f.monto)||(()=>{const v=movsFijo(f).map(x=>x.m).filter(x=>x>0);return v.length?Math.max(...v):0})();
+  if(!ref)return [];
+  return movsPersonales().filter(t=>t.date.startsWith(ym)&&t.amount<0&&!enCierre(t.date)&&!finDe(t)&&Math.abs(-aCts(t.amount)-ref)<=ref*.15);
+}
+function renderFijos(){
+  const F=pagosFijos(),num='style="text-align:right;white-space:nowrap"',per=(S.lenders||[]).map(l=>l.name);
+  const C={empresa:["#10b981","rgba(16,185,129,.12)"],persona:["#3b82f6","rgba(59,130,246,.14)"],mixto:["#8b5cf6","rgba(139,92,246,.14)"],falta:["#ef4444","rgba(239,68,68,.1)"]};
+  const filas=F.map((f,k)=>{const M=mesesFijo(f);return {f,k,M,t:M.reduce((a,x)=>a+x.m,0),p:M.reduce((a,x)=>a+x.l.filter(y=>y.quien).reduce((b,y)=>b+y.m,0),0)}});
+  const falt=filas.reduce((a,x)=>a+x.M.filter(m=>m.est==="falta").length,0);
+  const celda=(x,m)=>{const pos=m.est==="falta"&&posiblesFijo(x.f,m.ym).length,c=pos?["#f59e0b","rgba(245,158,11,.12)"]:C[m.est];
+    const t=m.m?fmt(m.m/100).replace(/\.00$/,""):{falta:pos?"¿Es uno?":"Falta",no:"No aplica",vacio:"Sin datos",curso:"Este mes",futuro:"",nada:"—"}[m.est]||"—";
+    return `<td style="padding:2px"><button onclick="verFijo(${x.k},'${m.ym}')" aria-label="${escHtml(x.f.name)} ${nombreMes(m.ym)}: ${t||"sin fecha"}" style="width:100%;min-width:56px;min-height:38px;padding:2px;border-radius:6px;cursor:pointer;font-size:10.5px;font-family:inherit;border:1px solid ${c?c[0]+"55":"var(--border)"};background:${c?c[1]:"transparent"};color:${c?c[0]:"var(--muted)"}">${t}${m.poco?" ↓":""}</button></td>`};
+  return `<div><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Pagos fijos · ${S.year}</div><div style="font-size:11px;color:var(--muted)">${!S.txns.length?`Todavía no hay transacciones de ${S.year}`:falt?`${falt} ${falt===1?"mes":"meses"} sin un pago registrado. Puede que se pagara desde otra cuenta.`:"Todos los pagos están registrados"}</div></div><button class="btn btn-primary btn-sm" onclick="editarFijo(-1)">+ Pago fijo</button></div>
+  <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-bottom:10px"><span><span style="color:#10b981">■</span> Pagó la empresa</span><span><span style="color:#3b82f6">■</span> Pagó ${escHtml(per.join(" o ")||"otra persona")}</span><span><span style="color:#8b5cf6">■</span> Entre los dos</span><span><span style="color:#ef4444">■</span> Sin registrar</span>${filas.some(x=>x.M.some(m=>m.poco))?"<span>↓ Menos de lo esperado</span>":""}</div>
+  <div class="card" style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Pago</th>${MONTHS.map(m=>`<th style="text-align:center;padding:6px 2px">${m}</th>`).join("")}<th ${num}>Total</th></tr></thead><tbody>
+  ${filas.map(x=>`<tr><td style="min-width:130px"><button onclick="editarFijo(${x.k})" style="background:none;border:none;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer"><strong style="font-weight:600">${escHtml(x.f.name)}</strong><br><span style="font-size:10.5px;color:var(--muted)">${{1:"Cada mes",2:"Cada 2 meses",3:"Cada 3 meses",6:"Cada 6 meses",12:"Una vez al año"}[x.f.cada]||"Cada mes"} ✎</span></button></td>${x.M.map(m=>celda(x,m)).join("")}<td ${num}><strong>${fmt(x.t/100)}</strong>${x.p?`<br><span style="font-size:10.5px;color:#3b82f6">${fmt(x.p/100)} personal</span>`:""}</td></tr>`).join("")||`<tr><td colspan="14" style="text-align:center;color:var(--muted);padding:24px">Añade el primer pago fijo</td></tr>`}</tbody></table></div></div>`;
+}
+function verFijo(k,ym){
+  const f=pagosFijos()[k],m=mesesFijo(f).find(x=>x.ym===ym),pos=m.m>0?[]:posiblesFijo(f,ym),L=S.lenders||[],cer=enCierre(ym+"-01");
+  openModal(`<div class="modal" style="max-width:560px"><div class="modal-title">${escHtml(f.name)} · ${nombreMes(ym)}</div>
+  ${m.l.length?`<table style="font-size:12px;margin-bottom:12px"><tbody>${m.l.map(x=>`<tr><td style="color:var(--muted);white-space:nowrap">${x.fecha}</td><td>${escHtml(x.txt)}<br><span style="font-size:10.5px;color:var(--muted)">${x.quien?`Pagó ${escHtml(x.quien)}`:"Pagó la empresa"}</span></td><td style="text-align:right">${fmt(x.m/100)}</td><td><select aria-label="Mes al que corresponde" onchange="moverFijo(${k},'${escHtml(x.ref)}',this.value)">${MONTHS.map((n,i)=>{const v=`${S.year}-${p2(i+1)}`;return `<option value="${v}" ${v===x.ym?"selected":""}>${n}</option>`}).join("")}</select></td></tr>`).join("")}</tbody></table><div style="font-size:10.5px;color:var(--muted);margin-bottom:12px">Si este pago era de otro mes, cámbialo aquí. No altera la contabilidad.</div>`:`<div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">No hay un pago registrado en ${nombreMes(ym)}.</div>`}
+  ${pos.length?`<div style="font-size:12px;font-weight:600;margin-bottom:6px">Podría ser una de estas transferencias</div><table style="font-size:12px;margin-bottom:6px"><tbody>${pos.map(t=>`<tr><td style="color:var(--muted)">${t.date}</td><td>${fmt(-t.amount)}</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" onclick="esFijo('${escHtml(t.id)}','${f.code}')">Sí, es este pago</button></td></tr>`).join("")}</tbody></table><div style="font-size:10.5px;color:var(--muted);margin-bottom:12px">Se parecen solo en la cantidad. Confírmalo con el estado de cuenta.</div>`:""}
+  ${m.m>0||cer?"":`<div style="display:flex;gap:8px;flex-wrap:wrap">${L.map((p,i)=>`<button class="btn btn-primary btn-sm" onclick="fijoPersona(${k},'${ym}',${i})">Lo pagó ${escHtml(p.name)}</button>`).join("")||`<button class="btn btn-primary btn-sm" onclick="closeModal();goTab('prestamos')">Lo pagó otra persona</button>`}<button class="btn btn-ghost btn-sm" onclick="fijoNo(${k},'${ym}')">${(f.no||{})[ym]?"Sí tocaba pagar":"Ese mes no tocaba"}</button></div>`}
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cerrar</button></div></div>`);
+}
+async function esFijo(id,code){closeModal();await clasificarMov(id,code)}
+function fijoPersona(k,ym,i){
+  const f=pagosFijos()[k],p=S.lenders[i],ant=(S.bills||[]).filter(b=>b.estado==="registrada"&&b.lineas.some(l=>l.code===f.code)).pop(),fin=String(p.fin||"").split(/[,\s]+/)[0];
+  nuevaCompraPers(p.code,{fecha:`${ym}-01`,monto:f.monto||"",cta:f.code,sup:ant?nombreVendor(ant.vendorId):"",desc:`${f.name} ${nombreMes(ym)}`,medio:fin?`Cuenta ${fin}`:(p.medios||"").split(", ")[0]||""});
+}
+async function cambiarFijo(k,fn){await guardarFijos(pagosFijos().map((f,i)=>i===k?fn({...f}):f))}
+async function moverFijo(k,ref,ym){closeModal();await cambiarFijo(k,f=>({...f,mes:{...(f.mes||{}),[ref]:ym}}))}
+async function fijoNo(k,ym){closeModal();await cambiarFijo(k,f=>{const no={...(f.no||{})};if(no[ym])delete no[ym];else no[ym]=1;return {...f,no}})}
+function editarFijo(k){
+  const f=pagosFijos()[k]||{name:"",code:"",clave:"",monto:"",cada:1};
+  const e='style="display:block;font-size:11px;color:var(--muted);margin-bottom:10px"';
+  openModal(`<div class="modal"><div class="modal-title">${k<0?"Nuevo pago fijo":"Editar pago fijo"}</div>
+  <label ${e}>Nombre<input id="pf-n" style="width:100%" placeholder="Internet" value="${escHtml(f.name)}"></label>
+  <label ${e}>Cuenta de gasto<select id="pf-c" style="width:100%">${S.coa.filter(c=>c.type==="expense"&&c.group!=="header").map(c=>`<option value="${c.code}" ${c.code===f.code?"selected":""}>${c.code} · ${escHtml(c.name)}</option>`).join("")}</select></label>
+  <label ${e}>Se paga<select id="pf-f" style="width:100%">${[[1,"Cada mes"],[2,"Cada 2 meses"],[3,"Cada 3 meses"],[6,"Cada 6 meses"],[12,"Una vez al año"]].map(([v,t])=>`<option value="${v}" ${v===Number(f.cada)?"selected":""}>${t}</option>`).join("")}</select></label>
+  <label ${e}>Cantidad esperada, si la sabes<input id="pf-m" type="number" step="0.01" min="0" style="width:100%" value="${escHtml(f.monto)}"></label>
+  <label ${e}>Palabra que lo distingue, si la cuenta mezcla varios pagos<input id="pf-k" style="width:100%" placeholder="Liberty" value="${escHtml(f.clave)}"></label>
+  <div class="modal-footer">${k<0?"":`<button class="btn btn-ghost" style="margin-right:auto" onclick="quitarFijo(${k})">Quitar de la lista</button>`}<button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarFijo(${k})">Guardar</button></div></div>`);
+}
+async function guardarFijo(k){
+  const v=i=>document.getElementById(i).value.trim(),n={name:v("pf-n"),code:v("pf-c"),cada:Number(v("pf-f"))||1,monto:v("pf-m"),clave:v("pf-k")};
+  if(!n.name)return toast("⚠️ Falta el nombre");
+  const l=[...pagosFijos()];if(k<0)l.push({id:`pf_${Date.now()}`,...n});else l[k]={...l[k],...n};
+  closeModal();await guardarFijos(l);
+}
+async function quitarFijo(k){closeModal();await guardarFijos(pagosFijos().filter((_,i)=>i!==k));toast("Quitado de la lista. Sus pagos siguen en los libros.")}
+
+// ═══════════════════════════════════════════════════════════
+//  LECTOR DE ESTADOS DE CUENTA
+//  Busca la terminación de cada transferencia sin clasificar. El archivo se
+//  lee en este navegador: ni el PDF ni su texto se guardan o se envían.
+// ═══════════════════════════════════════════════════════════
+let LEC=null;
+function cargarPdfJs(){
+  if(window.pdfjsLib)return Promise.resolve(window.pdfjsLib);
+  return new Promise((ok,mal)=>{const e=document.createElement("script");e.src="vendor/pdf.min.js";
+    e.onload=()=>{window.pdfjsLib.GlobalWorkerOptions.workerSrc="vendor/pdf.worker.min.js";ok(window.pdfjsLib)};
+    e.onerror=()=>{e.remove();mal(new Error("No se pudo cargar el lector. Revisa la conexión."))};document.head.appendChild(e)});
+}
+async function textoPdf(file){
+  const lib=await cargarPdfJs(),doc=await lib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise,out=[];
+  for(let n=1;n<=doc.numPages;n++){
+    const its=(await (await doc.getPage(n)).getTextContent()).items.filter(i=>i.str.trim()).map(i=>({x:i.transform[4],y:i.transform[5],s:i.str.trim()})).sort((a,b)=>b.y-a.y);
+    const fil=[];its.forEach(i=>{const f=fil[fil.length-1];if(f&&Math.abs(f.y-i.y)<=3)f.l.push(i);else fil.push({y:i.y,l:[i]})});
+    fil.forEach(f=>out.push(f.l.sort((a,b)=>a.x-b.x).map(i=>i.s).join(" ")));
+  }
+  await doc.destroy();return out.join("\n");
+}
+// Renglones de transferencias: fecha, cantidad y terminación, aunque ocupen varias líneas
+function renglonesEstado(texto){
+  const R=[];let dia="",b=null;
+  const reF=/^\s*(\d{1,2})[\/-](\d{1,2})(?:[\/-](\d{4}|\d{2}))?(?=\s|$)/,reM=/(?:^|[\s$(-])((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?!\d)/;
+  const fin=()=>{if(b&&b.m&&/transfer|telepago|bsmart|fondos/i.test(b.t)&&!/\bvisa\b|gracias/i.test(b.t))R.push({fecha:b.f,m:b.m,fin:finDe({description:b.t}),t:b.t});b=null};
+  String(texto||"").split(/\r?\n/).forEach(l=>{
+    if(!l.trim()){fin();return}
+    const f=l.match(reF),ok=f&&+f[1]>=1&&+f[1]<=12&&+f[2]>=1&&+f[2]<=31;
+    const m=l.replace(ok?reF:/^$/,"").match(reM);
+    if(ok)dia=`${f[3]?(f[3].length===2?"20"+f[3]:f[3]):S.year}-${p2(+f[1])}-${p2(+f[2])}`;
+    if(ok||(m&&b&&b.m)){fin();b={f:dia,m:0,t:"",n:0}}
+    if(!b)return;
+    if(++b.n>4){fin();return}
+    b.t+=" "+l;if(m&&!b.m)b.m=aCts(m[1].replace(/,/g,""));
+  });
+  fin();return R.filter(x=>x.fecha);
+}
+function cruzarEstado(R){
+  const signo=r=>/cuenta\s+(de\s+)?cheques/i.test(r.t)?-1:/de\s+fondos|cr[eé]dito/i.test(r.t)?1:0;
+  const libres=new Set(movsPersonales().filter(t=>!finDe(t)&&!enCierre(t.date))),par=[],dudas=new Set();
+  const va=(r,t)=>aCts(Math.abs(t.amount))===r.m&&(!signo(r)||Math.sign(t.amount)===signo(r));
+  let resto=R.filter(r=>r.fin);
+  for(const dias of [0,3]){
+    const vistos=new Set();
+    for(const r of resto){
+      if(vistos.has(r))continue;
+      // Renglones con la misma cantidad que compiten por las mismas transferencias
+      const grupo=resto.filter(q=>!vistos.has(q)&&q.m===r.m&&signo(q)===signo(r)&&daysDiff(q.fecha,r.fecha)<=dias);
+      const c=[...libres].filter(t=>grupo.some(q=>va(q,t)&&daysDiff(t.date,q.fecha)<=dias)).sort((a,b)=>daysDiff(a.date,r.fecha)-daysDiff(b.date,r.fecha));
+      if(!c.length)continue;
+      grupo.forEach(q=>vistos.add(q));
+      // Hacia cuentas distintas, o más transferencias que renglones: no hay forma de saber cuál es cuál
+      if(grupo.some(q=>q.fin!==r.fin)||(c.length>grupo.length)){c.forEach(t=>{dudas.add(t);libres.delete(t)});continue}
+      c.forEach(t=>{libres.delete(t);par.push({t,fin:r.fin})});
+      c.length<grupo.length&&grupo.slice(c.length).forEach(q=>vistos.delete(q));
+    }
+    resto=resto.filter(r=>!vistos.has(r));
+  }
+  return {par,dudas:[...dudas],sinFin:R.filter(r=>!r.fin).length,renglones:R.length};
+}
+function abrirLector(){
+  LEC=null;
+  openModal(`<div class="modal" style="max-width:600px"><div class="modal-title">Leer estado de cuenta</div>
+  <div style="font-size:12px;color:var(--muted);line-height:1.7;margin-bottom:14px">Elige los estados de la cuenta <strong>de la empresa</strong>. Puedes marcar varios meses a la vez. La app busca a qué cuenta fue cada transferencia de ${S.year} y te lo enseña antes de guardar. El archivo no sale de este equipo.</div>
+  <label style="display:block;font-size:11px;color:var(--muted);margin-bottom:12px">Archivos PDF<input id="lec-f" type="file" accept="application/pdf,.pdf" multiple style="width:100%" onchange="leerEstados(this.files)"></label>
+  <details><summary style="cursor:pointer;font-size:11.5px;color:var(--muted)">También puedes pegar el texto</summary><textarea id="lec-t" aria-label="Texto del estado de cuenta" style="width:100%;height:110px;margin-top:8px;font-size:11px"></textarea><button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="analizarEstado(document.getElementById('lec-t').value,[])">Analizar texto</button></details>
+  <div id="lec-r" style="margin-top:12px" aria-live="polite"></div>
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" id="lec-ok" style="display:none" onclick="aplicarEstado()">Guardar</button></div></div>`);
+}
+async function leerEstados(files){
+  const l=[...(files||[])];if(!l.length)return;
+  const r=document.getElementById("lec-r"),av=[];let txt="";document.getElementById("lec-ok").style.display="none";
+  for(let i=0;i<l.length;i++){
+    r.textContent=`Leyendo ${i+1} de ${l.length}…`;
+    try{const t=await textoPdf(l[i]);if(t.replace(/\s/g,"").length<60)av.push(`${l[i].name}: es una imagen, sin texto que leer`);else txt+="\n\n"+t}
+    catch(e){av.push(`${l[i].name}: ${e&&e.name==="PasswordException"?"tiene contraseña. Guárdalo sin ella y vuelve a probar":e&&e.name==="InvalidPDFException"?"no es un PDF válido":(e&&e.message)||"no se pudo leer"}`)}
+  }
+  if(document.getElementById("lec-r"))analizarEstado(txt,av);
+}
+function analizarEstado(txt,av){
+  const R=renglonesEstado(txt),x=cruzarEstado(R),g={};
+  x.par.forEach(p=>{const q=g[p.fin]=g[p.fin]||{n:0,sale:0,entra:0,l:[]};q.n++;q.l.push(p.t);if(p.t.amount<0)q.sale-=p.t.amount;else q.entra+=p.t.amount});
+  LEC={g,dest:Object.fromEntries(Object.keys(g).map(f=>[f,codigoPorFin({ctaFin:f})]))};
+  const renta=(S.coa.find(c=>c.type==="expense"&&/renta|alquiler/i.test(c.name))||{}).code||"";
+  const op=[...(S.lenders||[]).map(p=>[p.code,p.name]),...(renta?[[renta,etiquetaCuenta(renta)]]:[])];
+  const quedan=movsPersonales().filter(t=>!finDe(t)).length-x.par.length;
+  document.getElementById("lec-r").innerHTML=`${av.map(a=>`<div style="font-size:11.5px;color:#f59e0b;margin-bottom:6px">${escHtml(a)}</div>`).join("")}
+  ${x.par.length?`<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">${x.par.length} transferencias encontradas</div><table style="font-size:12px"><thead><tr><th>Cuenta</th><th style="text-align:right">Salió</th><th style="text-align:right">Entró</th><th>Corresponde a</th></tr></thead><tbody>${Object.entries(g).map(([f,q])=>`<tr><td>••${f}<br><span style="font-size:10.5px;color:var(--muted)">${q.n} ${q.n===1?"movimiento":"movimientos"}</span></td><td style="text-align:right">${q.sale?fmt(q.sale):"—"}</td><td style="text-align:right">${q.entra?fmt(q.entra):"—"}</td><td><select aria-label="Corresponde a, cuenta ${f}" onchange="LEC.dest['${f}']=this.value"><option value="">No lo sé todavía</option>${(()=>{const d=LEC.dest[f],o=d&&!op.some(y=>y[0]===d)?[...op,[d,etiquetaCuenta(d)]]:op;return o.map(([c,n])=>`<option value="${c}" ${c===d?"selected":""}>${escHtml(n)}</option>`).join("")})()}</select></td></tr>`).join("")}</tbody></table>`
+    :!R.length&&av.length&&!txt.trim()?"":`<div style="font-size:12px;line-height:1.7">${R.length?`Leí ${R.length} transferencias, pero ninguna coincide con las que faltan por clasificar en ${S.year}.`:"No encontré transferencias en ese documento. Comprueba que sea el estado de la cuenta de la empresa."}</div>`}
+  <div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.7">${x.dudas.length?`${x.dudas.length} quedan fuera porque coinciden con más de un renglón.<br>`:""}${x.sinFin?`${x.sinFin} renglones no traen la terminación.<br>`:""}${x.par.length?`Quedarían ${quedan} sin localizar.`:""}</div>`;
+  document.getElementById("lec-ok").style.display=x.par.length?"":"none";
+}
+async function aplicarEstado(){
+  if(!LEC)return;
+  const fin=new Map(),des=new Map(),cf={...(S.settings.cuentasFin||{})};let nuevo=false;
+  Object.entries(LEC.g).forEach(([f,q])=>{const c=LEC.dest[f];q.l.forEach(t=>{fin.set(t.id,f);if(c)des.set(t.id,c)});
+    if(c&&codigoPorFin({ctaFin:f})!==c&&!(S.lenders||[]).some(l=>String(l.fin||"").split(/[,\s]+/).includes(f))){cf[f]=c;nuevo=true}});
+  if(nuevo){S.settings={...S.settings,cuentasFin:cf};await saveSettings()}
+  S.txns=S.txns.map(t=>fin.has(t.id)?{...t,ctaFin:fin.get(t.id)}:t);LEC=null;closeModal();
+  await moverPersonales(des);
+  toast(`✅ ${fin.size} transferencias localizadas · ${des.size} clasificadas`);
 }
 
 // ═══ ASIENTOS MANUALES ═══
@@ -5213,6 +5410,7 @@ function revisionCierre(ym){
   }
   if(modoFacturacion()==="factura"){const d=posiblesDobles().filter(x=>en(x.b.fecha)).length;r(!d,d?`${d} facturas de suplidores con un posible pago sin vincular`:"Facturas de suplidores vinculadas a sus pagos","bills")}
   (S.lenders||[]).forEach(p=>{const q=cuentaPrestamo(p.code);if(q.saldo<-0.005)r(false,`${p.name} recibió ${fmt(-q.saldo)} por encima de las compras registradas`,"prestamos")});
+  if(modoFacturacion()==="factura")pagosFijos().forEach(f=>{const m=mesesFijo(f).filter(x=>x.est==="falta"&&x.ym<=ym);if(m.length)r(false,`${f.name}: sin pago en ${m.map(x=>MONTHS[x.i]).join(", ")}`,"fijos")});
   const meses=Array.from({length:+ym.slice(5,7)},(_,i)=>i).filter(i=>!S.txns.some(t=>getTxMonth(t)===i)).map(i=>MONTHS[i]);
   r(!meses.length,meses.length?`Sin transacciones en: ${meses.join(", ")}`:"Hay transacciones en todos los meses","txns");
   return R;
@@ -5535,9 +5733,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.7"; //@build
+const BUILD="2026-12-16.8"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.7","16 dic 2026","Pagos fijos: los 12 meses de renta, luz y seguro, con quién pagó cada uno. Lector de estados de cuenta en PDF para separar transferencias."],
   ["2.6.1","16 dic 2026","Las transferencias se separan por la terminación de la cuenta: la renta ya no se mezcla con la dueña."],
   ["2.6","16 dic 2026","Compras pagadas con tarjeta personal: quedan como préstamo a la empresa, con su reposición."],
   ["2.5","16 dic 2026","Seguridad: el asistente de IA solo responde con tu sesión iniciada."],
@@ -5753,7 +5952,7 @@ function renderIvu(){
 
 function renderContent(){
   const el=document.getElementById("content");
-  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),bills:renderBills,vendors:renderVendors,prestamos:renderPrestamos,libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
+  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),bills:renderBills,vendors:renderVendors,prestamos:renderPrestamos,fijos:renderFijos,libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
   const banner=(S.tab==="settings")?"":taxAlertBanner();
   el.innerHTML=banner+(map[S.tab]||renderDashboard)();
 }
