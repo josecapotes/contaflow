@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.4</title>
+<title>ContaFlow v2.5</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -175,7 +175,7 @@ label{font-size:11px;color:var(--muted);display:block;margin-bottom:4px}
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.4</div>
+      <div class="logo-ver">v2.5</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -451,9 +451,8 @@ const QUARTERS=[{label:"Q1",months:[0,1,2]},{label:"Q2",months:[3,4,5]},{label:"
 const SEC_LABELS={reportes:"📊 Reportes",plan:"📅 Planificación",ventas:"🧾 Ventas",compras:"🛒 Compras",datos:"📁 Datos",conta:"📚 Contabilidad",ia:"✨ IA",sistema:"⚙️ Sistema"};
 
 // Ajustes base. Cada empresa arranca desde aqui: nada de la anterior se hereda.
-const DEFAULT_SETTINGS={companyName:"Joint Strategy USA, LLC",state:"Florida",entity:"LLC Pass-Through",currency:"USD",anthropicApiKey:""};
-// La llave de la API es del usuario, no de la empresa: esa si viaja entre empresas.
-const SETTINGS_GLOBALES=["anthropicApiKey"];
+const DEFAULT_SETTINGS={companyName:"Joint Strategy USA, LLC",state:"Florida",entity:"LLC Pass-Through",currency:"USD"};
+const SETTINGS_GLOBALES=[];
 let S={
   tab:"dashboard",year:2025,
   settings:{...DEFAULT_SETTINGS},
@@ -871,6 +870,8 @@ async function loadState(){
     const glob={};SETTINGS_GLOBALES.forEach(k=>{if(S.settings[k])glob[k]=S.settings[k]});
     const s=await dbGet("settings");
     S.settings={...DEFAULT_SETTINGS,...glob,...(s||{})};
+    // La clave de Anthropic vive en el servidor. Si quedó una copia antigua, se borra.
+    if("anthropicApiKey" in S.settings){delete S.settings.anthropicApiKey;if(s)await saveSettings()}
     const c=await dbGet("coa");if(c)S.coa=c;
     const b=await dbGet("bankAccts");if(b)S.bankAccounts=b;else if(S.companyId!==LEGACY_CO)S.bankAccounts=[];
     const y=await dbGet("years");if(y){S.years=y;S.year=y[y.length-1]||2025;}
@@ -1857,7 +1858,6 @@ async function clearAiChat(){S.aiMessages=[];await saveAiMessages();renderConten
 function renderSettings(){
   return`<div style="max-width:640px;display:flex;flex-direction:column;gap:18px">
   <div class="card"><div class="section-title">🏢 Empresa</div><div class="input-row"><div style="flex:1"><label>Nombre</label><input id="s-company" value="${escHtml(S.settings.companyName)}" style="width:100%"></div></div><div class="input-row"><div style="flex:1"><label>Estado</label><input id="s-state" value="${escHtml(S.settings.state)}" style="width:100%"></div><div style="flex:1"><label>Entidad</label><input id="s-entity" value="${escHtml(S.settings.entity)}" style="width:100%"></div></div><button class="btn btn-primary btn-sm" onclick="saveSettingsForm()">Guardar</button></div>
-  <div class="card"><div class="section-title">🤖 Anthropic API Key (para IA)</div><p style="font-size:11px;color:var(--muted);margin-bottom:12px;line-height:1.6">Obtén tu key en <strong>console.anthropic.com → API Keys</strong>. Se guarda solo en este dispositivo.</p><div class="input-row"><div style="flex:1"><label>API Key</label><input id="s-anthropic" type="password" value="${escHtml(S.settings.anthropicApiKey||"")}" placeholder="sk-ant-xxxxxxxxxxxxxxxx" style="width:100%;font-family:monospace"></div></div><button class="btn btn-purple btn-sm" onclick="saveAnthropicKey()">Guardar API Key IA</button></div>
   <div class="card"><div class="section-title">🔑 Conexión con Mercury Bank</div><p style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.7">Tu token de Mercury vive <strong>de forma segura</strong> en el servidor proxy (Cloudflare Worker), nunca en este navegador ni en la nube de datos. La sincronización usa tu sesión para autenticarte.</p><div style="font-size:11px;padding:8px 10px;border-radius:6px;background:${(sb&&USER)?'rgba(16,185,129,.1)':'rgba(245,158,11,.1)'};color:${(sb&&USER)?'#10b981':'#f59e0b'}">${(sb&&USER)?'✅ Conectado — usa el botón 🔄 Sincronizar (arriba) para traer tus transacciones del año seleccionado':'⚠️ Inicia sesión para poder sincronizar con Mercury'}</div><div style="font-size:10px;color:var(--muted);margin-top:8px;line-height:1.6">💡 La sincronización <strong>fusiona</strong>: trae lo de Mercury sin borrar tus entradas manuales, importaciones CSV ni conciliaciones. Empareja cuentas por los últimos 4 dígitos.</div></div>
   ${renderCompanySettings()}
   ${renderProjectSettings()}
@@ -1879,7 +1879,6 @@ async function saveSettingsForm(){
   await saveSettings();updateSidebar();renderContent();toast("✅ Guardado")
 }
 async function saveApiKey(){toast("La API key ahora se maneja de forma segura en el servidor")}
-async function saveAnthropicKey(){S.settings.anthropicApiKey=document.getElementById("s-anthropic").value;await saveSettings();toast("✅ Anthropic API Key guardada")}
 async function testApiKey(){toast("Usa el botón 🔄 Sincronizar para probar la conexión")}
 async function addYear(){const y=+document.getElementById("new-year").value;if(!y||y<2020||y>2099)return toast("⚠️ Año inválido");if(S.years.includes(y))return toast("⚠️ Ya existe");S.years=[...S.years,y].sort();await saveYears();buildYearSelect();renderContent();toast(`✅ Año ${y} agregado`)}
 async function removeYear(y){if(enCierre(`${y}-01-01`))return toast("🔒 Ese año tiene meses cerrados");if(!confirm(`¿Borrar año ${y} y sus datos?`))return;S.years=S.years.filter(x=>x!==y);await saveYears();await dbSet(`txns:${y}`,[]);if(S.year===y){S.year=S.years[S.years.length-1]||2025;await loadYearTxns(S.year)}buildYearSelect();updateSidebar();renderContent();toast(`✅ Año ${y} eliminado`)}
@@ -1899,17 +1898,26 @@ async function exportAllData(){
 function exportTxns(){let csv="Fecha,Descripción,Contraparte,Categoría,Código,Monto,Nota\n";[...S.txns].sort((a,b)=>a.date.localeCompare(b.date)).forEach(t=>{const name=S.coa.find(c=>c.code===t.coaCode)?.name||"";csv+=`${t.date},"${(t.description||"").replace(/"/g,'""')}","${(t.counterparty||"").replace(/"/g,'""')}","${name}",${t.coaCode||""},${t.amount},"${(t.note||"").replace(/"/g,'""')}"\n`;});downloadFile(`Transacciones_${S.year}.csv`,csv,"text/csv")}
 function downloadFile(name,content,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;a.click()}
 
+// El servicio de IA exige la sesión: así nadie más puede gastar el crédito
 async function getAnthropicHeaders(){
-  return{"Content-Type":"application/json"};
+  if(!sb||!USER||OFFLINE)throw new Error("Inicia sesión para usar el asistente de IA");
+  const {data:{session}}=await sb.auth.getSession();
+  if(!session)throw new Error("Tu sesión venció. Vuelve a entrar.");
+  return{"Content-Type":"application/json","Authorization":`Bearer ${session.access_token}`};
+}
+async function errorIA(r){
+  let d={};try{d=await r.json()}catch{}
+  const t=typeof d.error==="string"?d.error:(d.error&&d.error.message)||"";
+  return new Error(t?[t,d.hint||d.detail].filter(Boolean).join(" · "):`Error ${r.status} del asistente de IA`);
 }
 async function callClaude(prompt){
-  const r=await fetch(PROXY_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:ANTHROPIC_MODEL,max_tokens:1000,messages:[{role:"user",content:prompt}]})});
-  if(!r.ok){let detail="";try{const err=await r.json();detail=err?.error?.message||JSON.stringify(err).slice(0,120)}catch{};throw new Error(`API ${r.status}${detail?": "+detail:""}`)}
+  const r=await fetch(PROXY_URL,{method:"POST",headers:await getAnthropicHeaders(),body:JSON.stringify({model:ANTHROPIC_MODEL,max_tokens:1000,messages:[{role:"user",content:prompt}]})});
+  if(!r.ok)throw await errorIA(r);
   const d=await r.json();return d.content.map(b=>b.text||"").join("");
 }
 async function callClaudeWithSystem(system,messages){
-  const r=await fetch(PROXY_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:ANTHROPIC_MODEL,max_tokens:4000,system,messages})});
-  if(!r.ok){let detail="";try{const err=await r.json();detail=err?.error?.message||JSON.stringify(err).slice(0,120)}catch{};throw new Error(`API ${r.status}${detail?": "+detail:""}`)}
+  const r=await fetch(PROXY_URL,{method:"POST",headers:await getAnthropicHeaders(),body:JSON.stringify({model:ANTHROPIC_MODEL,max_tokens:4000,system,messages})});
+  if(!r.ok)throw await errorIA(r);
   const d=await r.json();return d.content.map(b=>b.text||"").join("");
 }
 
@@ -5364,9 +5372,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.4"; //@build
+const BUILD="2026-12-16.5"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.5","16 dic 2026","Seguridad: el asistente de IA solo responde con tu sesión iniciada."],
   ["2.4","16 dic 2026","Suplidores, facturas de compra y cuentas por pagar. Ajuste de inventario."],
   ["2.3","16 dic 2026","Libros de doble partida, asientos manuales y cierre de periodos."],
   ["2.2","16 dic 2026","Préstamos entre años, pagos devueltos, IVU por periodo y antigüedad de cobros."],
