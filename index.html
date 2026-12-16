@@ -437,13 +437,16 @@ const TABS=[
   {id:"transfers",icon:"🔄",label:"Transferencias",s:"datos",when:()=>S.txns.some(t=>t.kind==="transfer")},
   {id:"accounts",icon:"🏦",label:"Cuentas",s:"datos"},
   {id:"coa",icon:"📋",label:"Plan Cuentas",s:"datos"},
+  {id:"libros",icon:"📚",label:"Libros",s:"conta"},
+  {id:"asientos",icon:"✍️",label:"Asientos manuales",s:"conta"},
+  {id:"cierre",icon:"🔒",label:"Cierre de periodos",s:"conta"},
   {id:"ai",icon:"🤖",label:"Asistente IA",s:"ia"},
   {id:"settings",icon:"⚙️",label:"Configuración",s:"sistema"},
 ];
 const MONTHS=["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
 const TYPE_COLOR={revenue:"#10b981",expense:"#ef4444",asset:"#3b82f6",liability:"#8b5cf6",equity:"#f59e0b"};
 const QUARTERS=[{label:"Q1",months:[0,1,2]},{label:"Q2",months:[3,4,5]},{label:"Q3",months:[6,7,8]},{label:"Q4",months:[9,10,11]}];
-const SEC_LABELS={reportes:"📊 Reportes",plan:"📅 Planificación",ventas:"🧾 Ventas",datos:"📁 Datos",ia:"✨ IA",sistema:"⚙️ Sistema"};
+const SEC_LABELS={reportes:"📊 Reportes",plan:"📅 Planificación",ventas:"🧾 Ventas",datos:"📁 Datos",conta:"📚 Contabilidad",ia:"✨ IA",sistema:"⚙️ Sistema"};
 
 // Ajustes base. Cada empresa arranca desde aqui: nada de la anterior se hereda.
 const DEFAULT_SETTINGS={companyName:"Joint Strategy USA, LLC",state:"Florida",entity:"LLC Pass-Through",currency:"USD",anthropicApiKey:""};
@@ -537,7 +540,7 @@ function nombreClave(k){
   const p=String(k).split(":"),co=p[0]==="co"?((S.companies||[]).find(c=>c.id===p[1])||{}).name||p[1]:"";
   const base=p[0]==="co"?p.slice(2).join(":"):k;
   const N={settings:"Configuración",coa:"Plan de cuentas",bankAccts:"Cuentas bancarias",years:"Años",budget:"Presupuesto",
-    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",companies:"Empresas",activeCompany:"Empresa activa"};
+    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",journal:"Asientos manuales",cierre:"Cierre de periodos",companies:"Empresas",activeCompany:"Empresa activa"};
   return (base.startsWith("txns:")?`Transacciones ${base.slice(5)}`:(N[base]||base))+(co?` · ${co}`:"");
 }
 let __subiendo=false;
@@ -613,7 +616,7 @@ function coKey(key){
 }
 // Sustituyen a las originales: todas las llamadas existentes quedan namespaced
 async function dbGet(key){ return dbGetRaw(coKey(key)) }
-async function dbSet(key,val){ return dbSetRaw(coKey(key),val) }
+async function dbSet(key,val){ await guardiaCierre(key,val); return dbSetRaw(coKey(key),val) }
 
 function defaultCompanies(){
   return [{
@@ -674,7 +677,7 @@ async function switchCompany(id){
   await dbSetRaw("activeCompany",id);
   // estado limpio: nada de la empresa anterior puede quedarse colgado
   S.txns=[];S.allTxns={};S.budget={};S.balanceEntries=[];S.aiMessages=[];
-  S.customers=[];S.products=[];S.invoices=[];
+  S.customers=[];S.products=[];S.invoices=[];S.journal=[];S.cierre={hasta:"",log:[]};
   S.projects=[];S.years=[new Date().getFullYear()];S.filterSearch="";S.filterCode="";S.filterSign="";
   S.coa=DEFAULT_COA.map(x=>({...x}));
   S.bankAccounts=(id===LEGACY_CO)?DEFAULT_BANKS.map(x=>({...x})):[];
@@ -876,6 +879,8 @@ async function loadState(){
     const cu=await dbGet("customers");S.customers=cu||[];
     const pr=await dbGet("products");S.products=pr||[];
     const iv=await dbGet("invoices");S.invoices=iv||[];
+    S.journal=(await dbGet("journal"))||[];
+    S.cierre=(await dbGet("cierre"))||{hasta:"",log:[]};
     const pj=await dbGet("projects");S.projects=(pj&&pj.length)?pj:(S.companyId===LEGACY_CO?PROJECTS.map(p=>({...p})):[]);
     if(!S.years.includes(S.year))S.year=S.years[S.years.length-1]||new Date().getFullYear();
     for(const yr of S.years){const t=await dbGet(`txns:${yr}`);S.allTxns[yr]=t||[];}
@@ -1010,11 +1015,14 @@ async function handleSync(){
       ["reconciled","coaManual","aiCategorized","reversoDe","ivuPeriodo"].forEach(k=>{if(p[k])r[k]=p[k]});
       return r;
     });
-    S.txns=[...kept,...merged];
+    // Los meses cerrados quedan exactamente como estaban
+    const antesSync=S.txns;
+    const omitidas=merged.filter(t=>enCierre(t.date)&&!prevId.has(t.id)&&!prevKey.has(dupKey(t))).length;
+    S.txns=[...antesSync.filter(t=>enCierre(t.date)),...[...kept,...merged].filter(t=>!enCierre(t.date))];
     if(!S.years.includes(S.year)){S.years=[...S.years,S.year].sort();await saveYears();}
     await saveTxns();updateSidebar();renderContent();
     const nNew=fetched.length-(S.txns.length-kept.length-fetched.length<0?0:0);
-    setMsg(`✅ ${fetched.length} de Mercury · ${kept.length} propias conservadas`);
+    setMsg(`✅ ${fetched.length} de Mercury · ${kept.length} propias conservadas${omitidas?` · 🔒 ${omitidas} de meses cerrados omitidas`:""}`);
     toast(`✅ Sincronizado: ${fetched.length} transacciones de Mercury`);
     setTimeout(()=>setMsg(""),6000);
   }catch(e){
@@ -1176,28 +1184,19 @@ function exportPL(){
 }
 
 function renderBalance(){
-  const entries=S.balanceEntries.filter(e=>e.year===S.year);
-  const assetE=entries.filter(e=>e.type==="asset"),liabE=entries.filter(e=>e.type==="liability");
-  // Auto: balances calculados de cuentas bancarias
-  const bankAssets=S.bankAccounts.filter(a=>a.type!=="credit").map(a=>({id:`auto_${a.id}`,name:a.name,amount:computeAccountBalance(a.id),note:`Saldo inicial ${S.year}: ${fmt(computeAccountOpening(a.id))} · Movimiento ${S.year}: ${fmt(computeYearMovement(a.id))}`,auto:true}));
-  const bankLiabs=S.bankAccounts.filter(a=>a.type==="credit").map(a=>({id:`auto_${a.id}`,name:a.name,amount:computeAccountBalance(a.id),note:`Deuda inicial ${S.year}: ${fmt(computeAccountOpening(a.id))} · Movimiento ${S.year}: ${fmt(computeYearMovement(a.id))}`,auto:true})).filter(e=>Math.abs(e.amount)>0.005);
-  const auto=partidasAutoBalance();
-  const allAssets=[...bankAssets,...auto.activos,...assetE],allLiabs=[...bankLiabs,...auto.pasivos,...liabE];
-  const tA=allAssets.reduce((s,e)=>s+e.amount,0),tL=allLiabs.reduce((s,e)=>s+e.amount,0);
-  const netInc=utilidadNeta();
-  const eq=tA-tL;
-  const priorYears=S.years.filter(y=>y<S.year);
-  const priorCount=priorYears.reduce((s,y)=>s+((S.allTxns[y]||[]).length),0);
-  const needsCarry=S.bankAccounts.some(a=>(a.openingDate||"9999")<`${S.year}-01-01`);
-  const warn=(needsCarry&&priorYears.length&&!priorCount)?`<div class="card" style="margin-bottom:14px;border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.06)"><div style="font-size:12px;color:#f59e0b;font-weight:600;margin-bottom:4px">⚠️ Falta el historial de ${priorYears.join(", ")}</div><div style="font-size:11px;color:var(--muted);line-height:1.6">El saldo inicial de ${S.year} sale en $0.00 porque no hay transacciones cargadas en ${priorYears.join(", ")}. Importa ese año para que el arrastre sea correcto.</div></div>`:(needsCarry&&!priorYears.length?`<div class="card" style="margin-bottom:14px;border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.06)"><div style="font-size:12px;color:#f59e0b;font-weight:600;margin-bottom:4px">⚠️ Año anterior no registrado</div><div style="font-size:11px;color:var(--muted);line-height:1.6">Tus cuentas abrieron antes de ${S.year}, pero no existe un año previo en la app. Agrégalo en Configuración → Años e importa su historial.</div></div>`:"");
-  const row=e=>`<tr><td>${escHtml(e.name)}<br><span style="font-size:10px;color:var(--muted)">${escHtml(e.note||"")}</span></td><td style="text-align:right;font-weight:600">${fmt(e.amount)}</td><td>${e.auto?"":`<button onclick="removeBalanceEntry('${e.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer">✕</button>`}</td></tr>`;
-  return`<div style="max-width:680px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><div style="font-size:15px;font-weight:600">Balance General</div><div style="display:flex;gap:8px"><button class="btn btn-ghost btn-sm" onclick="exportBalanceCsv()">⬇️ CSV</button><button class="btn btn-primary btn-sm" onclick="showModal('add-balance')">+ Agregar</button></div></div>${warn}
-  <div class="grid" style="margin-bottom:18px"><div class="card kpi"><div class="kpi-label">Total Activos</div><div class="kpi-val" style="color:#3b82f6">${fmt(tA)}</div><div class="kpi-sub">${bankAssets.length} auto + ${assetE.length} manual</div></div><div class="card kpi"><div class="kpi-label">Total Pasivos</div><div class="kpi-val" style="color:#8b5cf6">${fmt(tL)}</div><div class="kpi-sub">${bankLiabs.length} auto + ${liabE.length} manual</div></div><div class="card kpi"><div class="kpi-label">Patrimonio</div><div class="kpi-val" style="color:${eq>=0?'#10b981':'#ef4444'}">${fmt(eq)}</div><div class="kpi-sub">Utilidad ${S.year}: ${fmt(netInc)}</div></div></div>
-  <div style="display:flex;gap:14px;flex-wrap:wrap">
-  <div class="card" style="flex:1;min-width:240px"><div class="section-title" style="color:#3b82f6">ACTIVOS</div><table><thead><tr><th>Descripción</th><th style="text-align:right">Valor</th><th></th></tr></thead><tbody>${allAssets.map(row).join("")}${!allAssets.length?`<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:20px">Sin activos</td></tr>`:""}</tbody></table><div style="border-top:1px solid var(--border);padding:10px;text-align:right;font-family:var(--serif);font-size:14px;font-weight:600;color:#3b82f6">Total: ${fmt(tA)}</div></div>
-  <div class="card" style="flex:1;min-width:240px"><div class="section-title" style="color:#8b5cf6">PASIVOS Y PATRIMONIO</div><table><thead><tr><th>Descripción</th><th style="text-align:right">Valor</th><th></th></tr></thead><tbody>${allLiabs.map(row).join("")}${!allLiabs.length?`<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:20px">Sin pasivos</td></tr>`:""}</tbody></table>
-  <div style="border-top:2px solid var(--border);padding:10px"><div style="display:flex;justify-content:space-between;font-family:var(--serif);font-size:14px;font-weight:600"><span>Total Pasivos:</span><span style="color:#8b5cf6">${fmt(tL)}</span></div><div style="display:flex;justify-content:space-between;font-size:13px;margin-top:6px;color:var(--muted)"><span>Patrimonio:</span><span>${fmt(eq)}</span></div><div style="display:flex;justify-content:space-between;font-size:15px;font-weight:600;margin-top:8px;border-top:1px solid var(--border);padding-top:8px"><span>Total:</span><span style="color:#10b981">${fmt(tL+eq)}</span></div></div></div></div>
-  <div style="margin-top:12px;font-size:11px;color:var(--muted)">💡 Los saldos bancarios, las Cuentas por Cobrar, el IVU por remitir, el efectivo en caja y los saldos de préstamo se calculan solos desde tus facturas y tu libro. Agrega manualmente otros activos (propiedades, equipos) y pasivos (préstamos externos).</div></div>`;
+  const b=balancePartidas(),ok=Math.abs(b.tA-b.tL-b.tE)<0.01;
+  const man=S.balanceEntries.filter(e=>e.year===S.year);
+  const filas=l=>l.map(e=>`<tr><td>${/^\d/.test(e.code)?`${e.code} · `:""}${escHtml(e.name)}${e.note?`<br><span style="font-size:10px;color:var(--muted)">${escHtml(e.note)}</span>`:""}</td><td style="text-align:right;font-weight:600;white-space:nowrap">${fmt(e.amount)}</td></tr>`).join("")||`<tr><td colspan="2" style="color:var(--muted);text-align:center;padding:16px">Sin saldos</td></tr>`;
+  const bloque=(t,c,l,tot)=>`<div class="section-title" style="color:${c}">${t}</div><table><tbody>${filas(l)}<tr><td style="font-weight:600;border-top:1px solid var(--border)">Total</td><td style="text-align:right;font-weight:600;border-top:1px solid var(--border);color:${c}">${fmt(tot)}</td></tr></tbody></table>`;
+  return `<div style="max-width:900px">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px;flex-wrap:wrap"><div><div style="font-size:15px;font-weight:600">Balance General</div><div style="font-size:11px;color:var(--muted)">Al 31 de diciembre de ${S.year} · sale del libro mayor</div></div><div style="display:flex;gap:8px"><button class="btn btn-ghost btn-sm" onclick="goTab('libros')">📚 Ver libros</button><button class="btn btn-ghost btn-sm" onclick="exportBalanceCsv()">⬇️ CSV</button><button class="btn btn-primary btn-sm" onclick="showModal('add-balance')">+ Agregar</button></div></div>
+  <div class="card card-sm" style="margin-bottom:14px;border-color:${ok?"rgba(16,185,129,.35)":"rgba(239,68,68,.5)"}"><span style="font-size:12px;color:${ok?"#10b981":"var(--red)"}">${ok?"✓ Cuadra":"✕ No cuadra"}: activos ${fmt(b.tA)} = pasivos ${fmt(b.tL)} + patrimonio ${fmt(b.tE)}</span></div>
+  <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
+    <div class="card" style="flex:1;min-width:280px">${bloque("ACTIVOS","#3b82f6",b.A,b.tA)}</div>
+    <div class="card" style="flex:1;min-width:280px">${bloque("PASIVOS","#8b5cf6",b.L,b.tL)}<div style="height:18px"></div>${bloque("PATRIMONIO","#f59e0b",b.E,b.tE)}</div>
+  </div>
+  ${man.length?`<div class="card" style="margin-top:14px"><div class="section-title">Partidas agregadas a mano</div><table><tbody>${man.map(e=>`<tr><td>${escHtml(e.name)}</td><td style="text-align:right">${fmt(e.amount)}</td><td style="width:30px"><button onclick="removeBalanceEntry('${e.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer">✕</button></td></tr>`).join("")}</tbody></table></div>`:""}
+  </div>`;
 }
 async function removeBalanceEntry(id){S.balanceEntries=S.balanceEntries.filter(e=>e.id!==id);await saveBalanceEntries();renderContent();}
 
@@ -1691,8 +1690,8 @@ function renderAccounts(){
     ${a.note?`<div style="font-size:11px;color:var(--muted);margin-top:8px;font-style:italic">${escHtml(a.note)}</div>`:""}</div>`;
   }).join("")}${!S.bankAccounts.length?`<div class="card" style="width:100%;text-align:center;padding:40px;color:var(--muted)">No hay cuentas.</div>`:""}</div>`;
 }
-async function removeAccount(id){S.bankAccounts=S.bankAccounts.filter(a=>a.id!==id);await saveBankAccts();renderContent();}
-async function updateAccountOpening(id,field,val){
+async function removeAccount(id){const nMov=Object.values(S.allTxns).flat().filter(t=>t.accountId===id).length;if(nMov)return toast(`⚠️ Esa cuenta tiene ${nMov} movimientos. Reasígnalos antes de borrarla.`);S.bankAccounts=S.bankAccounts.filter(a=>a.id!==id);await saveBankAccts();renderContent();}
+async function updateAccountOpening(id,field,val){if((S.cierre||{}).hasta){toast("🔒 Un saldo inicial cambia meses ya cerrados. Reabre los periodos primero.");renderContent();return}
   S.bankAccounts=S.bankAccounts.map(a=>a.id===id?{...a,[field]:field==="openingBalance"?parseFloat(val)||0:val}:a);
   await saveBankAccts();renderContent();
 }
@@ -1727,7 +1726,7 @@ async function setCoaIvu(code,val){
   S.coa=S.coa.map(c=>c.code===code?{...c,ivu:val}:c);
   await saveCoa();renderContent();toast("✅ IVU actualizado");
 }
-async function removeCoa(code){S.coa=S.coa.filter(c=>c.code!==code);await saveCoa();renderContent();}
+async function removeCoa(code){const nMov=usosCuenta(code);if(nMov)return toast(`⚠️ ${code} tiene ${nMov} movimientos. Reasígnalos antes de borrarla.`);S.coa=S.coa.filter(c=>c.code!==code);await saveCoa();renderContent();}
 
 function renderAI(){
   const sugs=["¿Cuáles son mis gastos más altos?","¿Cómo está mi margen de utilidad?","¿Cuánto debo en impuestos este Q?","¿En qué negocio genero más?","Recomendaciones para reducir gastos"];
@@ -1808,6 +1807,7 @@ function buildAiContext(){
     L.push(``);L.push(`== IMPUESTOS ==`);L.push(`El módulo fiscal de esta empresa NO está configurado. No estimes impuestos ni inventes tasas: dile al usuario que las reglas de su jurisdicción las debe confirmar con su CPA.`);
   }
 
+  if((S.cierre||{}).hasta)L.push(`LIBROS CERRADOS HASTA: ${nombreMes(S.cierre.hasta)}. No propongas cambiar movimientos de esos meses; sugiere un asiento de ajuste en un mes abierto.`);
   L.push(``);
   L.push(`== REGLAS ==`);
   if(modoFacturacion()==="factura"){
@@ -1878,7 +1878,7 @@ async function saveApiKey(){toast("La API key ahora se maneja de forma segura en
 async function saveAnthropicKey(){S.settings.anthropicApiKey=document.getElementById("s-anthropic").value;await saveSettings();toast("✅ Anthropic API Key guardada")}
 async function testApiKey(){toast("Usa el botón 🔄 Sincronizar para probar la conexión")}
 async function addYear(){const y=+document.getElementById("new-year").value;if(!y||y<2020||y>2099)return toast("⚠️ Año inválido");if(S.years.includes(y))return toast("⚠️ Ya existe");S.years=[...S.years,y].sort();await saveYears();buildYearSelect();renderContent();toast(`✅ Año ${y} agregado`)}
-async function removeYear(y){if(!confirm(`¿Borrar año ${y} y sus datos?`))return;S.years=S.years.filter(x=>x!==y);await saveYears();await dbSet(`txns:${y}`,[]);if(S.year===y){S.year=S.years[S.years.length-1]||2025;await loadYearTxns(S.year)}buildYearSelect();updateSidebar();renderContent();toast(`✅ Año ${y} eliminado`)}
+async function removeYear(y){if(enCierre(`${y}-01-01`))return toast("🔒 Ese año tiene meses cerrados");if(!confirm(`¿Borrar año ${y} y sus datos?`))return;S.years=S.years.filter(x=>x!==y);await saveYears();await dbSet(`txns:${y}`,[]);if(S.year===y){S.year=S.years[S.years.length-1]||2025;await loadYearTxns(S.year)}buildYearSelect();updateSidebar();renderContent();toast(`✅ Año ${y} eliminado`)}
 async function clearYearData(){if(!confirm(`¿Borrar transacciones de ${S.year}?`))return;S.txns=[];await saveTxns();updateSidebar();renderContent();toast("✅ Datos borrados")}
 async function exportAllData(){
   const transactions={};
@@ -1887,7 +1887,7 @@ async function exportAllData(){
   const data={version:3,exportDate:new Date().toISOString(),company:activeCompany(),
     settings:S.settings,coa:S.coa,bankAccounts:S.bankAccounts,years:S.years,budget:S.budget,
     balanceEntries:S.balanceEntries,projects:S.projects,
-    customers:S.customers||[],products:S.products||[],invoices:S.invoices||[],transactions};
+    customers:S.customers||[],products:S.products||[],invoices:S.invoices||[],journal:S.journal||[],cierre:S.cierre,transactions};
   const total=Object.values(transactions).reduce((s,t)=>s+t.length,0);
   downloadFile(`ContaFlow_backup_${(activeCompany().name||"").replace(/[^\w]+/g,"_")}_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(data,null,2),"application/json");
   toast(`✅ Backup: ${S.years.length} años · ${total} transacciones · ${(S.invoices||[]).length} facturas · ${(S.customers||[]).length} clientes`);
@@ -1960,6 +1960,7 @@ async function importJSON(){
   try{
     const data=JSON.parse(text);
     if(data.version&&data.transactions){
+      if((S.cierre||{}).hasta)return toast(`🔒 Libros cerrados hasta ${nombreMes(S.cierre.hasta)}. Reabre los periodos antes de restaurar un respaldo.`);
       if(data.settings){S.settings={...S.settings,...data.settings};await saveSettings()}
       if(data.coa){S.coa=data.coa;await saveCoa()}
       if(data.bankAccounts){S.bankAccounts=data.bankAccounts;await saveBankAccts()}
@@ -1970,6 +1971,7 @@ async function importJSON(){
       if(data.customers){S.customers=data.customers;await saveCustomers()}
       if(data.products){S.products=data.products;await saveProducts()}
       if(data.invoices){S.invoices=data.invoices;await saveInvoices()}
+      if(data.journal){S.journal=data.journal;await dbSet("journal",S.journal)}
       for(const [y,txs] of Object.entries(data.transactions||{}))await dbSet(`txns:${y}`,txs.map(t=>({...t,coaCode:t.coaCode||autoCategory(t)})));
       S.allTxns={};for(const yr of S.years){const t=await dbGet(`txns:${yr}`);S.allTxns[yr]=t||[];}
       await loadYearTxns(S.year);closeModal();updateSidebar();renderContent();toast(`✅ Respaldo importado${(S.invoices||[]).length?` · ${S.invoices.length} facturas`:""}`);
@@ -2062,13 +2064,14 @@ async function importCSV(){
   const revs=emparejarReversos(mapped);
   const dupKey=t=>`${t.date}|${t.description}|${t.amount}`;
   const existingKeys=new Set(S.txns.map(t=>dupKey(t)));
-  const fresh=mapped.filter(t=>!existingKeys.has(dupKey(t)));
-  const dupes=mapped.length-fresh.length;
+  const nuevas=mapped.filter(t=>!existingKeys.has(dupKey(t)));
+  const fresh=nuevas.filter(t=>!enCierre(t.date)),cerradas=nuevas.length-fresh.length;
+  const dupes=mapped.length-nuevas.length;
   S.txns=[...S.txns,...fresh];await saveTxns();
   if(!S.years.includes(S.year)){S.years=[...S.years,S.year].sort();await saveYears()}
   CSVIMP={t:null,map:null,fmt:"mdy",acct:""};
   closeModal();updateSidebar();renderContent();
-  toast(`✅ ${fresh.length} importadas${revs?` · ${revs} reversos emparejados`:""}${dupes?` · ${dupes} duplicadas omitidas`:""}${skippedYear?` · ${skippedYear} de otros años omitidas`:""}`);
+  toast(`✅ ${fresh.length} importadas${revs?` · ${revs} reversos emparejados`:""}${dupes?` · ${dupes} duplicadas omitidas`:""}${cerradas?` · 🔒 ${cerradas} de meses cerrados omitidas`:""}${skippedYear?` · ${skippedYear} de otros años omitidas`:""}`);
 }
 
 
@@ -2991,7 +2994,7 @@ async function importarZoho(){
   const defEnv=(document.getElementById("z-cta-envio")||{}).value||defG;
   if(!defG)return toast("⚠️ Elige la cuenta de las líneas gravables");
   const yaExiste=new Set((S.invoices||[]).map(f=>String(f.numero)));
-  const nuevas=ZIMP.arr.filter(f=>String(f.fecha).startsWith(String(S.year))&&!yaExiste.has(f.numero));
+  const nuevas=ZIMP.arr.filter(f=>String(f.fecha).startsWith(String(S.year))&&!yaExiste.has(f.numero)&&!enCierre(f.fecha));
   if(!nuevas.length)return toast(`⚠️ Nada nuevo que importar para ${S.year}`);
   // clientes
   const idPorNom=new Map((S.customers||[]).map(c=>[normNombre(c.name),c.id]));
@@ -3070,6 +3073,9 @@ function salidasNoGasto(){
     if(cta&&cta.type==="expense")return;
     map[c]=(map[c]||0)+Math.abs(t.amount);
   });
+  // Un pago rechazado no salió: se resta de su cuenta
+  S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&t.reversoDe&&map[t.coaCode]).forEach(t=>{map[t.coaCode]-=t.amount});
+  Object.keys(map).forEach(c=>{if(Math.abs(map[c])<0.005)delete map[c]});
   return map;
 }
 function cuentasInexistentes(){
@@ -3152,6 +3158,16 @@ function ingresoPorCuenta(mes){
         if(cta&&cta.type!=="revenue")return;   // reembolsos y préstamos no son ingreso
         map[c]=(map[c]||0)+t.amount});
   }
+  return sumarAsientos(map,"revenue",mes);
+}
+// Efecto de los asientos manuales en las cuentas de un tipo. Ingreso: haber − debe. Gasto: debe − haber.
+function sumarAsientos(map,tipo,mes){
+  (S.journal||[]).filter(a=>String(a.fecha).startsWith(String(S.year))&&(mes===undefined||(+a.fecha.slice(5,7)-1)===mes))
+    .forEach(a=>a.lineas.forEach(l=>{
+      if((S.coa.find(c=>c.code===l.code)||{}).type!==tipo)return;
+      const v=(Number(l.debe)||0)-(Number(l.haber)||0);
+      map[l.code]=(map[l.code]||0)+(tipo==="expense"?v:-v);
+    }));
   return map;
 }
 function ingresoDeProyecto(p,mes){
@@ -3185,7 +3201,7 @@ function gastoPorCuenta(mes){
     const com=totalComisiones(S.year,mes);
     if(com){const c=cuentaComisiones();map[c]=(map[c]||0)+com}
   }
-  return map;
+  return sumarAsientos(map,"expense",mes);
 }
 // Las pasarelas depositan el neto: la comisión nunca aparece como salida en el banco.
 // Se reconoce como gasto en la fecha del cobro.
@@ -3551,7 +3567,8 @@ function salidasPasivo(){
 }
 function entradasPasivo(){
   // Préstamos recibidos: entran a caja pero no son ingreso
-  return S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&(()=>{
+  const netas=salidasNoGasto();
+  return S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&!(t.reversoDe&&netas[t.coaCode]!==undefined)&&(()=>{
     const c=S.coa.find(x=>x.code===t.coaCode);
     return c&&c.type!=="revenue"&&c.type!=="expense"&&c.code!==CTA_POR_COBRAR;   // cobros de factura sí son ingreso ya reconocido
   })()).reduce((s,t)=>s+t.amount,0);
@@ -3568,7 +3585,7 @@ function cuadreResultadoCaja(){
   const devFac=modoFacturacion()==="factura";
   const rev=new Set(S.coa.filter(c=>c.type==="revenue").map(c=>c.code));
   const sinFactura=devFac?S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&rev.has(t.coaCode)&&esIngresoSinFactura(t.description)).reduce((s,t)=>s+t.amount,0):0;
-  const facturado=ingresoTotal()-sinFactura;      // sin cashback ni intereses: esos ya están en caja
+  const facturado=ingresoTotal()-sinFactura-Object.values(sumarAsientos({},"revenue")).reduce((a,b)=>a+b,0);      // sin cashback ni intereses: esos ya están en caja
   const cobrado=cobrosDelAnio();
   // Solo en base de acumulación hay ingreso reconocido que todavía no entró al banco.
   // En base de efectivo la utilidad YA es caja: restar lo no cobrado lo descuadraría.
@@ -3577,8 +3594,10 @@ function cuadreResultadoCaja(){
   // Punto de partida: utilidad. Se le quita lo facturado y no cobrado,
   // se le quitan las salidas que no son gasto, se le suman las entradas que no son ingreso,
   // y se le quitan las transferencias netas a cuentas que no están en la app.
-  const esperado=utilidad-noCobrado-pasivoOut+pasivoIn+transf;
-  return {utilidad,banco,transf,pasivoOut,pasivoIn,facturado,cobrado,noCobrado,devengado,
+  // Los asientos manuales no mueven el banco
+  const manual=Object.values(sumarAsientos({},"revenue")).reduce((a,b)=>a+b,0)-Object.values(sumarAsientos({},"expense")).reduce((a,b)=>a+b,0);
+  const esperado=utilidad-manual-noCobrado-pasivoOut+pasivoIn+transf;
+  return {manual,utilidad,banco,transf,pasivoOut,pasivoIn,facturado,cobrado,noCobrado,devengado,
           esperado,sinExplicar:Math.round((banco-esperado)*100)/100};
 }
 function destinoTransferencias(){
@@ -3607,6 +3626,7 @@ function renderCuadre(){
     <table style="font-size:13px;width:100%">
       ${fila("Utilidad neta según el Estado de Resultados",q.utilidad,"",1)}
       ${q.devengado?fila("± Diferencia entre lo vendido y lo cobrado",-q.noCobrado,`Vendido sin IVU ${fmt(q.facturado)} · cobrado con IVU ${fmt(q.cobrado)}. El IVU cobrado entra a caja aunque no sea ingreso.`):""}
+      ${Math.abs(q.manual)>0.005?fila("− Asientos manuales",-q.manual,"Depreciación, ajustes y otros registros que no mueven el banco"):""}
       ${fila("− Salidas que no son gasto",-q.pasivoOut,perfilPR()?"Pago del préstamo, remisión de IVU, retiros":"Pago del préstamo, retiros del dueño")}
       ${fila("+ Entradas que no son ingreso",q.pasivoIn,"Préstamos recibidos y otras entradas a cuentas de balance")}
       ${fila("+ Transferencias netas a otras cuentas",q.transf,"Dinero movido a cuentas que no están cargadas en la app")}
@@ -3755,77 +3775,21 @@ function ivuPorRemitirAuto(){
   const r=rd(pag(S.year)),arrastre=rd(aniosIvu().filter(y=>y<Number(S.year)).reduce((a,y)=>a+ivuDevengado(undefined,y).total-pag(y),0));
   return {estatal:d.estatal,municipal:d.municipal,especial:d.especial,devengado:d.total,remitido:r,arrastre,pendiente:rd(d.total-r+arrastre)};
 }
-function efectivoEnCajaAuto(){
-  // Cobros en efectivo, hasta el cierre del año, cuyo destino NO fue una cuenta bancaria
-  const anios=[...new Set((S.invoices||[]).flatMap(f=>(f.cobros||[]).map(c=>fechaCobro(f,c).slice(0,4))))].filter(y=>y&&Number(y)<=Number(S.year));
-  return Math.round(anios.flatMap(y=>todosLosCobros(y))
-    .filter(c=>c.metodo==="efectivo"&&/cash|caja/i.test(c.deposito||""))
-    .reduce((s,c)=>s+(Number(c.monto)||0),0)*100)/100;
-}
 function saldoCuentaAuto(code,anio){
   // OJO: esto es el MOVIMIENTO del año, no el saldo.
   return Math.round(txnsDe(anio).filter(t=>t.kind!=="transfer"&&t.coaCode===code)
     .reduce((s,t)=>s+t.amount,0)*100)/100;
-}
-// Saldo de una cuenta de balance al cierre del año en pantalla, arrastrando los anteriores.
-// Pasivo: lo recibido sube la deuda y lo pagado la baja. Activo: al revés.
-function saldoAlCierre(cta){
-  const sg=cta.type==="liability"?1:-1, Y=Number(S.year);
-  const mov=y=>sg*saldoCuentaAuto(cta.code,y);
-  const ini=saldoInicialDe(cta.code);
-  const conDatos=(S.years||[]).map(Number).filter(y=>(txnsDe(y)||[]).length).sort((a,b)=>a-b);
-  const base=Number(cta.saldoInicialAnio)||Math.min(...conDatos,Y);   // el saldo inicial es al 1 de enero de este año
-  let apertura=ini||0;
-  if(base<=Y)conDatos.filter(y=>y>=base&&y<Y).forEach(y=>apertura+=mov(y));
-  else conDatos.filter(y=>y>=Y&&y<base).forEach(y=>apertura-=mov(y));
-  const rd=n=>Math.round(n*100)/100,m=mov(Y);
-  const tx=S.txns.filter(t=>t.kind!=="transfer"&&t.coaCode===cta.code);
-  return {ini,base,apertura:rd(apertura),mov:rd(m),saldo:rd(apertura+m),
-    entro:rd(tx.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0)),salio:rd(tx.filter(t=>t.amount<0).reduce((a,t)=>a-t.amount,0))};
 }
 function saldoInicialDe(code){
   const c=S.coa.find(x=>x.code===code);
   const v=c&&c.saldoInicial;
   return (v===undefined||v===null||v==="")?null:Number(v)||0;
 }
-async function setSaldoInicial(code,val){
+async function setSaldoInicial(code,val){if((S.cierre||{}).hasta){toast("🔒 Un saldo inicial cambia meses ya cerrados. Reabre los periodos primero.");renderContent();return}
   const v=(val===""||val===null)?undefined:Number(val)||0;
   S.coa=S.coa.map(c=>c.code===code?{...c,saldoInicial:v,saldoInicialAnio:v===undefined?undefined:S.year}:c);
   await saveCoa();renderContent();
   toast(v===undefined?`${code}: saldo inicial borrado`:`${code}: saldo al 1 de enero de ${S.year}: ${fmt(v)}`);
-}
-function partidasAutoBalance(){
-  const out={activos:[],pasivos:[]};
-  if(modoFacturacion()!=="factura")return out;
-  const pc=cuentasPorCobrarAuto();
-  if(Math.abs(pc)>0.005)out.activos.push({id:"auto_ar",name:`${CTA_POR_COBRAR} Cuentas por Cobrar`,amount:pc,
-    note:(()=>{const p=facturasPorCobrarAlCierre(),v=p.filter(x=>!String(x.f.fecha).startsWith(String(S.year)));
-      return `Balance pendiente de ${p.length} facturas emitidas${v.length?` · ${fmt(v.reduce((s,x)=>s+x.b,0))} viene de años anteriores`:""}`})(),auto:1});
-  const caja=efectivoEnCajaAuto();
-  if(Math.abs(caja)>0.005)out.activos.push({id:"auto_caja",name:"Efectivo en caja",amount:caja,
-    note:"Cobros en efectivo que no se depositaron en el banco",auto:1});
-  const iv=ivuPorRemitirAuto();
-  if(Math.abs(iv.pendiente)>0.005)out.pasivos.push({id:"auto_ivu",name:"IVU por Remitir a Hacienda",amount:iv.pendiente,
-    note:`Devengado ${fmt(iv.devengado)} − remitido ${fmt(iv.remitido)} · estatal ${fmt(iv.estatal)} + municipal ${fmt(iv.municipal)}${Math.abs(iv.arrastre)>0.005?` · ${fmt(iv.arrastre)} viene de años anteriores`:""}`,auto:1});
-  S.coa.filter(c=>c.type==="asset"&&c.group!=="header"&&c.group!=="bank"&&c.code!==CTA_POR_COBRAR).forEach(c=>{
-    const q=saldoAlCierre(c);
-    if(Math.abs(q.saldo)<0.005&&Math.abs(q.mov)<0.005)return;
-    const base=c.code===CTA_DUENA?"Anticipos a la dueña pendientes de justificar":"Movimiento del libro en esta cuenta";
-    out.activos.push({id:"auto_"+c.code,name:`${c.code} ${c.name}`,amount:q.saldo,
-      note:`${q.ini===null?"⚠️ Falta el saldo inicial, ponlo en Plan de Cuentas · ":""}Saldo al 1 ene ${S.year} ${fmt(q.apertura)} + movimiento ${fmt(q.mov)} · ${base}`,auto:1});
-  });
-  // Cualquier cuenta de pasivo del plan de cuentas con saldo
-  S.coa.filter(c=>c.type==="liability"&&c.group!=="header"&&!["2100","2110","2120"].includes(c.code)).forEach(c=>{
-    const q=saldoAlCierre(c);
-    if(Math.abs(q.saldo)<0.005&&Math.abs(q.mov)<0.005)return;
-    const det=`Saldo al 1 ene ${S.year} ${fmt(q.apertura)} + recibido ${fmt(q.entro)} − pagado ${fmt(q.salio)}`;
-    // Sin saldo inicial no puede haber deuda negativa: se pagó deuda que venía de antes y no está registrada.
-    const falta=q.ini===null&&q.saldo<-0.005;
-    out.pasivos.push({id:"auto_"+c.code,name:`${c.code} ${c.name}`,amount:falta?0:q.saldo,
-      note:falta?`⚠️ Deuda real desconocida. Se ha pagado ${fmt(-q.saldo)} más de lo recibido: falta el saldo inicial, de al menos esa cantidad. Ponlo en Plan de Cuentas · ${det}`
-        :(q.ini===null?"⚠️ Falta el saldo inicial, ponlo en Plan de Cuentas · ":"")+det,auto:1});
-  });
-  return out;
 }
 // ═══ CONCILIACIÓN: el banco contra los cobros de factura ═══
 // En base de factura, un depósito no se empareja con una transacción del libro:
@@ -4280,7 +4244,7 @@ async function importarMercuryFacturas(){
   if(!def)return toast("⚠️ Elige la cuenta de ingreso");
   const proy=(document.getElementById("m-proy")||{}).value||"";
   const yaExiste=new Set((S.invoices||[]).map(f=>String(f.numero)));
-  const nuevas=MINV.arr.filter(f=>String(f.fecha).startsWith(String(S.year))&&!yaExiste.has(f.numero));
+  const nuevas=MINV.arr.filter(f=>String(f.fecha).startsWith(String(S.year))&&!yaExiste.has(f.numero)&&!enCierre(f.fecha));
   if(!nuevas.length)return toast(`⚠️ Nada nuevo que importar para ${S.year}`);
   const idPorNom=new Map((S.customers||[]).map(c=>[normNombre(c.name),c.id]));
   const idPorMail=new Map((S.customers||[]).map(c=>[(c.email||"").toLowerCase().trim(),c.id]).filter(x=>x[0]));
@@ -4375,23 +4339,29 @@ function taxAlertBanner(){
 async function dismissAlert(){S.alertDismissed=new Date().toISOString().slice(0,10);await dbSet("alertDismissed",S.alertDismissed);renderContent();}
 
 function balancePartidas(){
-  const entries=S.balanceEntries.filter(e=>e.year===S.year),auto=partidasAutoBalance();
-  const A=[...S.bankAccounts.filter(a=>a.type!=="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)})),
-    ...auto.activos,...entries.filter(e=>e.type==="asset")];
-  const L=[...S.bankAccounts.filter(a=>a.type==="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)})).filter(e=>Math.abs(e.amount)>0.005),
-    ...auto.pasivos,...entries.filter(e=>e.type==="liability")];
-  return {A,L};
+  const m=mayorAl(S.year),A=[],L=[],E=[];
+  Object.entries(m.saldos).forEach(([c,v])=>{
+    if(!v)return;
+    const i=infoCuenta(c),fila={code:c,name:i.nombre,note:i.nota||""};
+    if(i.type==="asset")A.push({...fila,amount:v/100});
+    else if(i.type==="liability"){
+      const cta=S.coa.find(x=>x.code===c);
+      if(v>0&&cta&&saldoInicialDe(c)===null)fila.note=`⚠️ Se ha pagado ${fmt(v/100)} más de lo recibido: falta el saldo inicial, de al menos esa cantidad. Ponlo en Plan de Cuentas.`;
+      L.push({...fila,amount:-v/100});
+    }else if(i.type==="equity")E.push({...fila,amount:-v/100});
+  });
+  E.push({code:"",name:`Utilidad de ${S.year}`,note:"La misma del Estado de Resultados",amount:m.utilidad/100});
+  const ord=(a,b)=>String(a.code).localeCompare(String(b.code));
+  A.sort(ord);L.sort(ord);
+  const t=x=>Math.round(x.reduce((s,e)=>s+e.amount,0)*100)/100;
+  return {A,L,E,tA:t(A),tL:t(L),tE:t(E)};
 }
 function exportBalanceCsv(){
-  const {A,L}=balancePartidas();
-  const tA=A.reduce((s,e)=>s+e.amount,0),tL=L.reduce((s,e)=>s+e.amount,0);
-  let csv=`BALANCE GENERAL\n${S.settings.companyName}\nAño ${S.year}\n\nSección,Concepto,Monto\n`;
-  A.forEach(e=>csv+=`Activo,"${(e.name||"").replace(/"/g,'""')}",${e.amount.toFixed(2)}\n`);
-  csv+=`,TOTAL ACTIVOS,${tA.toFixed(2)}\n`;
-  L.forEach(e=>csv+=`Pasivo,"${(e.name||"").replace(/"/g,'""')}",${e.amount.toFixed(2)}\n`);
-  csv+=`,TOTAL PASIVOS,${tL.toFixed(2)}\n,CAPITAL (Activos - Pasivos),${(tA-tL).toFixed(2)}\n`;
-  downloadFile(`Balance_${S.year}.csv`,csv,"text/csv");
-  toast("✅ Balance exportado");
+  const b=balancePartidas(),q=v=>`"${String(v||"").replace(/"/g,'""')}"`;
+  let csv=`BALANCE GENERAL\n${q(S.settings.companyName)}\nAl 31 de diciembre de ${S.year}\n\nSección,Concepto,Monto\n`;
+  [["Activo",b.A,"TOTAL ACTIVOS",b.tA],["Pasivo",b.L,"TOTAL PASIVOS",b.tL],["Patrimonio",b.E,"TOTAL PATRIMONIO",b.tE]].forEach(([n,l,t,v])=>{
+    l.forEach(e=>csv+=`${n},${q(e.name)},${e.amount.toFixed(2)}\n`);csv+=`,${t},${v.toFixed(2)}\n`});
+  downloadFile(`Balance_${S.year}.csv`,csv,"text/csv");toast("✅ Balance exportado");
 }
 
 function printCpaPacket(){
@@ -4400,8 +4370,7 @@ function printCpaPacket(){
   const ing=ingresoPorCuenta(),gas=gastoPorCuenta();
   const sum=code=>(ing[code]||0)+(gas[code]||0);
   const tR=ingresoTotal(),tE=gastoTotal(),net=tR-tE;
-  const {A,L}=balancePartidas();
-  const tA=A.reduce((s,e)=>s+e.amount,0),tL=L.reduce((s,e)=>s+e.amount,0);
+  const {A,L,E,tA,tL,tE:tPat}=balancePartidas();
   const qs=taxQuarters();
   const mes=[];for(let m=0;m<12;m++){
     const mi=ingresoTotal(m), me=gastoTotal(m);
@@ -4444,7 +4413,7 @@ function printCpaPacket(){
   <table><tr><th>Concepto</th><th class="n">Monto</th></tr>
   ${A.map(e=>r(escHtml(e.name),e.amount)).join("")}${r("TOTAL ACTIVOS",tA,1)}
   ${L.length?L.map(e=>r(escHtml(e.name),e.amount)).join(""):'<tr><td colspan="2" style="color:#777">Sin pasivos registrados</td></tr>'}${r("TOTAL PASIVOS",tL,1)}
-  ${r("CAPITAL DEL PROPIETARIO",tA-tL,1)}
+  ${E.map(e=>r(escHtml(e.name),e.amount)).join("")}${r("TOTAL PATRIMONIO",tPat,1)}${r("PASIVOS + PATRIMONIO",tL+tPat,1)}
   </table>
 
   <h2>3 · Resumen Mensual</h2>
@@ -4465,6 +4434,332 @@ function printCpaPacket(){
   const w=window.open("","_blank");
   if(!w){toast("⚠️ Permite las ventanas emergentes para generar el paquete");return}
   w.document.write(html);w.document.close();
+}
+
+
+// ═══════════════════════════════════════════════════════════
+//  LIBRO CONTABLE DE DOBLE PARTIDA
+//  No se guarda: se genera de transacciones, facturas y cobros, más los
+//  asientos manuales. Importes en centavos: + es débito, − es crédito.
+//  Toda entrada suma cero, así que el libro no puede descuadrar.
+// ═══════════════════════════════════════════════════════════
+const CTA_AUX={
+  DEP:{nombre:"Cobros por depositar",type:"asset",nota:"Cobrado según las facturas y todavía sin depósito. En negativo: entraron depósitos sin cobro registrado."},
+  CAJA:{nombre:"Efectivo en caja",type:"asset",nota:"Cobros en efectivo que no fueron al banco"},
+  TRANS:{nombre:"Transferencias por identificar",type:"asset",nota:"Dinero movido a cuentas que no están en la app. Clasifícalo con un asiento: gasto del negocio o retiro del dueño."},
+  SINC:{nombre:"Movimientos sin clasificar",type:"asset",nota:"Sin cuenta o con una cuenta que no existe"},
+  APER:{nombre:"Saldos de apertura",type:"equity",nota:"Contrapartida de los saldos que venían de antes del primer año cargado"},
+  RET:{nombre:"Utilidades de años anteriores",type:"equity",nota:""},
+};
+function infoCuenta(code){
+  if(CTA_AUX[code])return CTA_AUX[code];
+  if(String(code).startsWith("B:")){
+    const a=S.bankAccounts.find(x=>x.id===code.slice(2));
+    return a?{nombre:a.name,type:a.type==="credit"?"liability":"asset"}
+      :{nombre:"Banco · movimientos sin cuenta asignada",type:"asset",nota:"Las transacciones no dicen a qué cuenta bancaria pertenecen"};
+  }
+  const c=S.coa.find(x=>x.code===code);
+  if(c)return {nombre:c.name,type:c.type};
+  return {nombre:`Cuenta ${code}`,type:String(code)[0]==="4"?"revenue":String(code)[0]==="5"?"expense":String(code)[0]==="2"?"liability":String(code)[0]==="3"?"equity":"asset"};
+}
+const etiquetaCuenta=c=>/^\d/.test(c)?`${c} · ${infoCuenta(c).nombre}`:infoCuenta(c).nombre;
+const aCts=n=>Math.round((Number(n)||0)*100);
+function inicioLibro(){
+  const con=(S.years||[]).map(Number).filter(y=>(txnsDe(y)||[]).length);
+  return Math.min(...con,Number(S.year));
+}
+// Todas las entradas desde el primer año cargado hasta el cierre de «anio»
+function libroDiario(anio){
+  const Y=Number(anio),ini=inicioLibro(),d0=`${ini}-01-01`,fin=`${Y}-12-31`,out=[];
+  const fac=modoFacturacion()==="factura",pr=perfilPR(),tipo=c=>(S.coa.find(x=>x.code===c)||{}).type;
+  const add=(fecha,desc,origen,ref,lineas)=>{
+    const l=lineas.filter(x=>x.v);
+    if(l.length&&fecha>=d0&&fecha<=fin)out.push({fecha,desc,origen,ref,lineas:l});
+  };
+  // Saldos iniciales
+  S.bankAccounts.forEach(a=>{
+    const v=aCts(a.openingBalance);if(!v)return;
+    const f=(a.openingDate||d0)<d0?d0:(a.openingDate||d0),sg=a.type==="credit"?-1:1;
+    add(f,`Saldo inicial · ${a.name}`,"Apertura","",[{c:`B:${a.id}`,v:sg*v},{c:"APER",v:-sg*v}]);
+  });
+  S.coa.forEach(c=>{
+    const v=aCts(saldoInicialDe(c.code));if(!v||!["asset","liability"].includes(c.type))return;
+    const sg=c.type==="liability"?-1:1,base=Number(c.saldoInicialAnio)||ini;
+    // Si el saldo se dio para un año posterior al primero, se le restan los movimientos previos
+    let prev=0;
+    for(let y=ini;y<base;y++)txnsDe(y).filter(t=>t.kind!=="transfer"&&t.coaCode===c.code).forEach(t=>{prev+=-aCts(t.amount)});
+    const a=sg*v-prev;
+    add(d0,`Saldo inicial · ${c.name}`,"Apertura","",[{c:c.code,v:a},{c:"APER",v:-a}]);
+  });
+  // Facturas y cobros
+  if(fac)(S.invoices||[]).forEach(f=>{
+    if(["borrador","anulada"].includes(estadoFactura(f))||!f.fecha)return;
+    const quien=`${f.numero||""} · ${nombreCliente(f.clienteId)}`;
+    const suma=(f.cobros||[]).reduce((a,c)=>a+aCts(c.monto),0),resto=aCts(f.cobrado)-suma;
+    if(f.fecha<d0){
+      const b=aCts(balanceFacturaAl(f,`${ini-1}-12-31`));
+      add(d0,`Por cobrar de años anteriores · ${quien}`,"Apertura",f.id,[{c:CTA_POR_COBRAR,v:b},{c:"APER",v:-b}]);
+    }else{
+      const m={};let est=0,mun=0,esp=0;
+      (f.lineas||[]).forEach(l=>{const c=calcLinea(l),k=l.coaCode||"4090";m[k]=(m[k]||0)+c.base;est+=c.est;mun+=c.mun;esp+=c.esp});
+      const l=Object.entries(m).map(([c,v])=>({c,v:-aCts(v)}));
+      l.push({c:CTA_IVU_ESTATAL,v:-aCts(est)},{c:CTA_IVU_MUNICIPAL,v:-aCts(mun)},{c:CTA_IVU_ESPECIAL,v:-aCts(esp)});
+      // El total de la factura manda; el redondeo de centavos del IVU va a la parte estatal
+      const tot=aCts(calcFactura(f).total),dif=tot+l.reduce((a,x)=>a+x.v,0);
+      if(dif){const x=l.find(x=>x.c===CTA_IVU_ESTATAL&&x.v)||l[0];x.v-=dif}
+      add(f.fecha,`Factura ${quien}`,"Factura",f.id,[{c:CTA_POR_COBRAR,v:tot},...l]);
+      if(resto>0)add(f.fecha,`Cobro sin detalle · ${quien}`,"Cobro",f.id,[{c:"DEP",v:resto},{c:CTA_POR_COBRAR,v:-resto}]);
+    }
+    (f.cobros||[]).forEach(c=>{
+      const mo=aCts(c.monto),co=aCts(c.comision),caja=c.metodo==="efectivo"&&/cash|caja/i.test(c.deposito||"");
+      add(fechaCobro(f,c),`Cobro ${quien}`,"Cobro",f.id,[{c:caja?"CAJA":"DEP",v:mo-co},{c:cuentaComisiones(),v:co},{c:CTA_POR_COBRAR,v:-mo}]);
+    });
+  });
+  // Banco
+  const aper=new Map(S.bankAccounts.map(a=>[a.id,a.openingDate||""]));
+  const perIvu=pr?new Map(ivuPagos().map(p=>[p.id,p.periodo])):new Map();
+  for(let y=ini;y<=Y;y++)txnsDe(y).forEach(t=>{
+    const v=aCts(t.amount),banco=(aper.get(t.accountId)||"")>t.date?"APER":`B:${t.accountId||""}`;
+    let c=t.coaCode||"";
+    if(t.kind==="transfer")c="TRANS";
+    else if(fac&&v>0&&tipo(c)==="revenue"&&!esIngresoSinFactura(t.description))c="DEP";   // cobro de una factura que ya reconoció el ingreso
+    else if(fac&&c===CTA_POR_COBRAR)c="DEP";
+    else if(!fac&&v>0&&!tipo(c))c="4090";
+    else if(v<0&&!c)c=tipo("5900")==="expense"?"5900":"SINC";
+    else if(!tipo(c))c="SINC";
+    // Un pago de IVU de un año que no está cargado cancela deuda que el libro no tiene
+    if(fac&&pr&&CTAS_IVU.includes(c)&&Number((perIvu.get(t.id)||"9999").slice(0,4))<ini)c="APER";
+    add(t.date,t.description||"Movimiento de banco",t.kind==="transfer"?"Transferencia":"Banco",t.id,[{c:banco,v},{c,v:-v}]);
+  });
+  // Asientos manuales y partidas puestas a mano en el Balance de ese año
+  (S.journal||[]).forEach(a=>add(a.fecha,`${a.numero} · ${a.desc}`,"Asiento",a.id,a.lineas.map(l=>({c:l.code,v:aCts(l.debe)-aCts(l.haber)}))));
+  S.balanceEntries.filter(e=>e.year===Y).forEach(e=>{
+    const k=`M:${e.id}`,v=(e.type==="liability"?-1:1)*aCts(e.amount);
+    CTA_AUX[k]={nombre:e.name,type:e.type==="liability"?"liability":"asset",nota:"Partida agregada a mano"};
+    add(fin,`Partida manual · ${e.name}`,"Manual",e.id,[{c:k,v},{c:"APER",v:-v}]);
+  });
+  return out.sort((a,b)=>a.fecha.localeCompare(b.fecha));
+}
+// Saldos al cierre: las cuentas de resultado empiezan cada año en cero y pasan a «años anteriores»
+function mayorAl(anio,diario){
+  const Y=String(anio),saldos={},debe={},haber={};let utilidad=0;
+  (diario||libroDiario(anio)).forEach(e=>e.lineas.forEach(l=>{
+    const res=["revenue","expense"].includes(infoCuenta(l.c).type),deY=e.fecha.startsWith(Y);
+    if(res&&deY)utilidad-=l.v;
+    const k=res&&!deY?"RET":l.c;
+    saldos[k]=(saldos[k]||0)+l.v;
+    if(deY){if(l.v>0)debe[k]=(debe[k]||0)+l.v;else haber[k]=(haber[k]||0)-l.v}
+  }));
+  return {saldos,debe,haber,utilidad};
+}
+// Comprobaciones: el libro contra las demás pantallas
+function pruebasLibro(diario){
+  const m=mayorAl(S.year,diario),t=Object.values(m.saldos).reduce((a,b)=>a+b,0),c=n=>n/100,P=[];
+  const p=(n,a,b)=>P.push({n,a,b,ok:Math.abs(a-b)<0.5});
+  P.push({n:"Débitos = créditos",a:c(Object.values(m.saldos).filter(v=>v>0).reduce((a,b)=>a+b,0)),b:c(-Object.values(m.saldos).filter(v=>v<0).reduce((a,b)=>a+b,0)),ok:t===0});
+  p("Utilidad del libro = Estado de Resultados",c(m.utilidad),utilidadNeta());
+  if(modoFacturacion()==="factura"){
+    const corte=`${S.year}-12-31`;
+    const demas=(S.invoices||[]).filter(f=>f.fecha&&f.fecha<=corte&&!["borrador","anulada"].includes(estadoFactura(f))).reduce((a,f)=>a+Math.min(0,balanceFacturaAl(f,corte)),0);
+    p(`Cuentas por cobrar = facturas pendientes${demas<-0.005?` (menos ${fmt(-demas)} cobrados de más)`:""}`,c(m.saldos[CTA_POR_COBRAR]||0),cuentasPorCobrarAuto()+demas);
+    if(perfilPR())p("IVU por remitir = módulo de IVU",-c(CTAS_IVU.reduce((a,k)=>a+(m.saldos[k]||0),0)),ivuPorRemitirAuto().pendiente);
+  }
+  return P;
+}
+let LIBRO={vista:"comprobacion",cuenta:"",mes:""};
+function verMayor(c){LIBRO={...LIBRO,vista:"mayor",cuenta:c};if(S.tab!=="libros")goTab("libros");else renderContent()}
+function renderLibros(){
+  const d=libroDiario(S.year),m=mayorAl(S.year,d),Y=String(S.year),P=pruebasLibro(d);
+  const n=v=>v?fmt(v/100):"—",num='style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums"';
+  const b=(id,t)=>`<button class="btn ${LIBRO.vista===id?"btn-primary":"btn-ghost"} btn-sm" onclick="LIBRO.vista='${id}';renderContent()">${t}</button>`;
+  const cods=Object.keys(m.saldos).sort((a,b)=>{const o=x=>({asset:1,liability:2,equity:3,revenue:4,expense:5}[infoCuenta(x).type]);return o(a)-o(b)||a.localeCompare(b)});
+  let cuerpo="";
+  if(LIBRO.vista==="comprobacion"){
+    const f=cods.filter(c=>m.saldos[c]||m.debe[c]||m.haber[c]);
+    const T=o=>Object.values(o).reduce((a,b)=>a+b,0);
+    cuerpo=`<div class="card" style="overflow-x:auto"><div class="section-title">Balance de comprobación · 31 dic ${Y}</div><table style="font-size:12px"><thead><tr><th>Cuenta</th><th ${num}>Debe ${Y}</th><th ${num}>Haber ${Y}</th><th ${num}>Saldo deudor</th><th ${num}>Saldo acreedor</th></tr></thead><tbody>
+    ${f.map(c=>`<tr style="cursor:pointer" onclick="verMayor('${escHtml(c)}')"><td>${escHtml(etiquetaCuenta(c))}</td><td ${num}>${n(m.debe[c])}</td><td ${num}>${n(m.haber[c])}</td><td ${num}>${m.saldos[c]>0?n(m.saldos[c]):"—"}</td><td ${num}>${m.saldos[c]<0?n(-m.saldos[c]):"—"}</td></tr>`).join("")}
+    <tr style="font-weight:600"><td>TOTAL</td><td ${num}>${n(T(m.debe))}</td><td ${num}>${n(T(m.haber))}</td><td ${num}>${n(Object.values(m.saldos).filter(v=>v>0).reduce((a,b)=>a+b,0))}</td><td ${num}>${n(-Object.values(m.saldos).filter(v=>v<0).reduce((a,b)=>a+b,0))}</td></tr></tbody></table></div>`;
+  }else if(LIBRO.vista==="mayor"){
+    const c=cods.includes(LIBRO.cuenta)?LIBRO.cuenta:cods[0]||"",res=["revenue","expense"].includes(infoCuenta(c).type);
+    let s=0;const filas=[];
+    d.forEach(e=>e.lineas.filter(l=>l.c===c).forEach(l=>{
+      if(!e.fecha.startsWith(Y)){if(!res)s+=l.v;return}
+      if(!filas.length)filas.push({ap:s});
+      s+=l.v;filas.push({e,v:l.v,s});
+    }));
+    cuerpo=`<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><div class="section-title" style="margin:0">Libro mayor</div><select onchange="LIBRO.cuenta=this.value;renderContent()" style="max-width:340px">${cods.filter(x=>x!=="RET").map(x=>`<option value="${escHtml(x)}" ${x===c?"selected":""}>${escHtml(etiquetaCuenta(x))}</option>`).join("")}</select></div>
+    <div style="overflow:auto;max-height:560px"><table style="font-size:12px"><thead><tr><th>Fecha</th><th>Concepto</th><th>Origen</th><th ${num}>Debe</th><th ${num}>Haber</th><th ${num}>Saldo</th></tr></thead><tbody>
+    ${filas.map(x=>x.e?`<tr><td style="white-space:nowrap;color:var(--muted)">${x.e.fecha}</td><td>${escHtml(x.e.desc)}</td><td style="font-size:10.5px;color:var(--muted)">${x.e.origen}</td><td ${num}>${x.v>0?n(x.v):""}</td><td ${num}>${x.v<0?n(-x.v):""}</td><td ${num}>${fmt(x.s/100)}</td></tr>`:`<tr><td></td><td style="color:var(--muted)">Saldo al 1 de enero</td><td></td><td></td><td></td><td ${num}>${fmt(x.ap/100)}</td></tr>`).join("")||`<tr><td colspan="6" style="color:var(--muted);padding:16px">Sin movimientos en ${Y}</td></tr>`}
+    </tbody></table></div></div>`;
+  }else{
+    const mes=LIBRO.mes||(d.filter(e=>e.fecha.startsWith(Y)).slice(-1)[0]||{fecha:`${Y}-01`}).fecha.slice(5,7);
+    const l=d.filter(e=>e.fecha.startsWith(`${Y}-${mes}`));
+    cuerpo=`<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><div class="section-title" style="margin:0">Libro diario</div><select onchange="LIBRO.mes=this.value;renderContent()">${MONTHS.map((x,i)=>{const v=String(i+1).padStart(2,"0");return `<option value="${v}" ${v===mes?"selected":""}>${x} ${Y}</option>`}).join("")}</select><span style="font-size:11px;color:var(--muted)">${l.length} entradas</span></div>
+    <div style="overflow:auto;max-height:560px"><table style="font-size:12px"><thead><tr><th>Fecha</th><th>Concepto y cuentas</th><th ${num}>Debe</th><th ${num}>Haber</th></tr></thead><tbody>
+    ${l.map(e=>`<tr><td style="white-space:nowrap;color:var(--muted)">${e.fecha}</td><td style="font-weight:600">${escHtml(e.desc)} <span style="font-weight:400;font-size:10px;color:var(--muted)">${e.origen}</span></td><td></td><td></td></tr>`+[...e.lineas].sort((a,b)=>b.v-a.v).map(x=>`<tr><td></td><td style="padding-left:${x.v<0?34:16}px;color:var(--muted)">${escHtml(etiquetaCuenta(x.c))}</td><td ${num}>${x.v>0?n(x.v):""}</td><td ${num}>${x.v<0?n(-x.v):""}</td></tr>`).join("")).join("")}
+    </tbody></table></div></div>`;
+  }
+  return `<div style="max-width:1000px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Libros · ${Y}</div><div style="font-size:11px;color:var(--muted)">Doble partida, generada de tus transacciones, facturas, cobros y asientos</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${b("comprobacion","Comprobación")}${b("mayor","Mayor")}${b("diario","Diario")}<button class="btn btn-ghost btn-sm" onclick="exportDiario()">⬇️ Diario CSV</button></div></div>
+  <div class="card card-sm" style="margin-bottom:14px">${P.map(p=>`<div style="display:flex;justify-content:space-between;gap:10px;font-size:11.5px;padding:3px 0"><span style="color:${p.ok?"#10b981":"var(--red)"}">${p.ok?"✓":"✕"} ${escHtml(p.n)}</span><span style="color:var(--muted);white-space:nowrap">${fmt(p.a)}${p.ok?"":` ≠ ${fmt(p.b)}`}</span></div>`).join("")}</div>${cuerpo}</div>`;
+}
+function exportDiario(){
+  const q=v=>`"${String(v||"").replace(/"/g,'""')}"`;
+  let csv="Entrada,Fecha,Origen,Concepto,Cuenta,Nombre,Debe,Haber\n",i=0;
+  libroDiario(S.year).filter(e=>e.fecha.startsWith(String(S.year))).forEach(e=>{i++;e.lineas.forEach(l=>{csv+=`${i},${e.fecha},${e.origen},${q(e.desc)},${q(/^\d/.test(l.c)?l.c:"")},${q(infoCuenta(l.c).nombre)},${l.v>0?(l.v/100).toFixed(2):""},${l.v<0?(-l.v/100).toFixed(2):""}\n`})});
+  downloadFile(`Diario_${S.year}.csv`,csv,"text/csv");toast(`✅ ${i} entradas exportadas`);
+}
+
+// ═══ ASIENTOS MANUALES ═══
+let ASI=null;
+const hoyISO=()=>{const d=new Date();return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`};
+// Banco, por cobrar e IVU se llevan solos desde sus módulos: un asiento ahí los desharía
+function cuentasAsiento(){
+  const no=new Set([CTA_POR_COBRAR,...(perfilPR()?CTAS_IVU:[])]);
+  return [...S.coa.filter(c=>!["header","bank","credit"].includes(c.group)||(c.group==="bank"&&!["asset","liability"].includes(c.type))).filter(c=>!no.has(c.code)).map(c=>c.code),"TRANS","APER"];
+}
+function usosCuenta(code){
+  return Object.values(S.allTxns).flat().filter(t=>t.coaCode===code).length
+    +(S.invoices||[]).filter(f=>(f.lineas||[]).some(l=>l.coaCode===code)).length
+    +(S.journal||[]).filter(a=>a.lineas.some(l=>l.code===code)).length;
+}
+function renderAsientos(){
+  const l=(S.journal||[]).filter(a=>String(a.fecha).startsWith(String(S.year))).sort((a,b)=>b.fecha.localeCompare(a.fecha)||b.numero.localeCompare(a.numero));
+  const rev=new Set((S.journal||[]).map(a=>a.reversaDe).filter(Boolean));
+  return `<div style="max-width:900px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px"><div><div style="font-size:15px;font-weight:600">Asientos manuales · ${S.year}</div><div style="font-size:11px;color:var(--muted)">Para lo que no pasa por el banco: depreciación, aportaciones, ajustes, o identificar transferencias</div></div><button class="btn btn-primary btn-sm" onclick="nuevoAsiento()">+ Nuevo asiento</button></div>
+  ${l.map(a=>`<div class="card card-sm" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div style="font-size:12.5px;font-weight:600">${escHtml(a.numero)} · ${escHtml(a.desc)} <span style="color:var(--muted);font-weight:400">${a.fecha}</span>${rev.has(a.id)?' <span class="tag tag-gold" style="font-size:9px">revertido</span>':""}${enCierre(a.fecha)?" 🔒":""}</div><div style="display:flex;gap:6px">${a.reversaDe||rev.has(a.id)?"":`<button class="btn btn-ghost btn-sm" onclick="revertirAsiento('${a.id}')">Revertir</button>`}${enCierre(a.fecha)||rev.has(a.id)?"":`<button class="btn btn-ghost btn-sm" onclick="borrarAsiento('${a.id}')">Eliminar</button>`}</div></div>
+  <table style="font-size:12px;margin-top:6px"><tbody>${a.lineas.map(x=>`<tr><td style="padding-left:${Number(x.haber)?26:8}px">${escHtml(etiquetaCuenta(x.code))}</td><td style="text-align:right;width:120px">${Number(x.debe)?fmt(Number(x.debe)):""}</td><td style="text-align:right;width:120px">${Number(x.haber)?fmt(Number(x.haber)):""}</td></tr>`).join("")}</tbody></table></div>`).join("")||`<div class="card" style="text-align:center;padding:34px;color:var(--muted);font-size:12.5px">Sin asientos manuales en ${S.year}. Los de banco, facturas y cobros se generan solos: están en Libros.</div>`}</div>`;
+}
+function nuevoAsiento(){
+  const h=hoyISO();
+  ASI={fecha:h.startsWith(String(S.year))?h:`${S.year}-12-31`,desc:"",lineas:[{code:"",debe:"",haber:""},{code:"",debe:"",haber:""}]};
+  pintarAsiento();
+}
+function sumasAsiento(){const t=k=>ASI.lineas.reduce((a,l)=>a+aCts(l[k]),0);return {d:t("debe"),h:t("haber")}}
+function pintarAsiento(){
+  const ops=cuentasAsiento();
+  openModal(`<div class="modal" style="max-width:640px"><div class="modal-title">Nuevo asiento</div>
+  <div style="display:flex;gap:10px;margin-bottom:12px"><input type="date" id="as-fecha" value="${ASI.fecha}" onchange="ASI.fecha=this.value"><input id="as-desc" placeholder="Concepto" style="flex:1" value="${escHtml(ASI.desc)}" oninput="ASI.desc=this.value"></div>
+  <table style="font-size:12px"><thead><tr><th>Cuenta</th><th>Debe</th><th>Haber</th><th></th></tr></thead><tbody>${ASI.lineas.map((l,i)=>`<tr><td><select style="max-width:290px" onchange="ASI.lineas[${i}].code=this.value"><option value="">Elige una cuenta</option>${ops.map(c=>`<option value="${c}" ${c===l.code?"selected":""}>${escHtml(etiquetaCuenta(c))}</option>`).join("")}</select></td>
+  <td><input type="number" min="0" step="0.01" style="width:100px" value="${l.debe}" oninput="ASI.lineas[${i}].debe=this.value;cuadreAsiento()"></td><td><input type="number" min="0" step="0.01" style="width:100px" value="${l.haber}" oninput="ASI.lineas[${i}].haber=this.value;cuadreAsiento()"></td><td>${ASI.lineas.length>2?`<button onclick="ASI.lineas.splice(${i},1);pintarAsiento()" style="background:none;border:none;color:var(--muted);cursor:pointer">✕</button>`:""}</td></tr>`).join("")}</tbody></table>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="ASI.lineas.push({code:'',debe:'',haber:''});pintarAsiento()">+ Línea</button><span id="as-cuadre" style="font-size:12px"></span></div>
+  <div class="modal-footer"><button class="btn btn-ghost" onclick="ASI=null;closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarAsiento()">Guardar asiento</button></div></div>`);
+  cuadreAsiento();
+}
+function cuadreAsiento(){
+  const {d,h}=sumasAsiento(),el=document.getElementById("as-cuadre");if(!el)return;
+  el.style.color=d&&d===h?"#10b981":"#f59e0b";
+  el.textContent=`Debe ${fmt(d/100)} · Haber ${fmt(h/100)}${d===h?(d?" ✓":""):` · faltan ${fmt(Math.abs(d-h)/100)}`}`;
+}
+function proximoAsiento(){return "A-"+String(Math.max(0,...(S.journal||[]).map(a=>parseInt(String(a.numero).slice(2),10)||0))+1).padStart(4,"0")}
+async function guardarAsiento(){
+  if(!ASI)return;
+  const l=ASI.lineas.filter(x=>x.code||aCts(x.debe)||aCts(x.haber)),{d,h}=sumasAsiento();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(ASI.fecha))return toast("⚠️ Falta la fecha");
+  if(enCierre(ASI.fecha))return toast(`🔒 ${nombreMes(ASI.fecha.slice(0,7))} está cerrado. Usa una fecha posterior.`);
+  if(Number(ASI.fecha.slice(0,4))<inicioLibro())return toast(`⚠️ El libro empieza en ${inicioLibro()}`);
+  if(!ASI.desc.trim())return toast("⚠️ Escribe el concepto");
+  if(l.length<2||l.some(x=>!x.code))return toast("⚠️ Cada línea necesita su cuenta, y hacen falta al menos dos");
+  if(l.some(x=>Number(x.debe)<0||Number(x.haber)<0||(aCts(x.debe)>0)===(aCts(x.haber)>0)))return toast("⚠️ Cada línea lleva un importe, en Debe o en Haber");
+  if(d!==h)return toast("⚠️ Debe y Haber no son iguales");
+  const a={id:`as_${Date.now()}`,numero:proximoAsiento(),fecha:ASI.fecha,desc:ASI.desc.trim(),creado:new Date().toISOString(),lineas:l.map(x=>({code:x.code,debe:aCts(x.debe)/100,haber:aCts(x.haber)/100}))};
+  S.journal=[...(S.journal||[]),a];await dbSet("journal",S.journal);
+  const y=+a.fecha.slice(0,4);if(!S.years.includes(y)){S.years=[...S.years,y].sort();await saveYears()}
+  ASI=null;closeModal();updateSidebar();renderContent();toast(`✅ Asiento ${a.numero} guardado`);
+}
+async function revertirAsiento(id){
+  const a=(S.journal||[]).find(x=>x.id===id);if(!a)return;
+  const f=enCierre(a.fecha)?hoyISO():a.fecha;
+  if(enCierre(f))return toast("🔒 El mes actual está cerrado");
+  if(!confirm(`Crear un asiento contrario a ${a.numero} con fecha ${f}?`))return;
+  S.journal=[...S.journal,{id:`as_${Date.now()}`,numero:proximoAsiento(),fecha:f,desc:`Reverso de ${a.numero} · ${a.desc}`,creado:new Date().toISOString(),reversaDe:a.id,lineas:a.lineas.map(l=>({code:l.code,debe:l.haber,haber:l.debe}))}];
+  await dbSet("journal",S.journal);updateSidebar();renderContent();toast("✅ Asiento revertido");
+}
+async function borrarAsiento(id){
+  const a=(S.journal||[]).find(x=>x.id===id);
+  if(!a||!confirm(`¿Eliminar ${a.numero}? Si ya lo entregaste a tu CPA, es mejor revertirlo.`))return;
+  S.journal=S.journal.filter(x=>x.id!==id);await dbSet("journal",S.journal);updateSidebar();renderContent();
+}
+
+// ═══ CIERRE DE PERIODOS ═══
+// Cerrar un mes congela fechas, importes y cuentas hasta ese mes. La guardia está en dbSet:
+// ningún camino (edición, importación, IA, sincronización) puede guardar un cambio ahí.
+function enCierre(fecha){const h=(S.cierre||{}).hasta;return !!h&&String(fecha||"").slice(0,7)<=h&&!!fecha}
+function nombreMes(ym){return `${MONTHS[+String(ym).slice(5,7)-1]} ${String(ym).slice(0,4)}`}
+function huellaCerrada(key,val){
+  const l=val||[],J=JSON.stringify,m=new Map();
+  if(/^txns:/.test(key))l.filter(t=>enCierre(t.date)).forEach(t=>m.set(t.id,J([t.date,aCts(t.amount),t.coaCode||"",t.kind||"",t.accountId||""])));
+  else if(key==="journal")l.filter(a=>enCierre(a.fecha)).forEach(a=>m.set(a.id,J([a.fecha,a.desc,a.lineas])));
+  else if(key==="balanceEntries")l.filter(e=>enCierre(`${e.year}-12-31`)).forEach(e=>m.set(e.id,J([e.name,e.type,e.amount])));
+  else if(key==="invoices")l.forEach(f=>{
+    if(["borrador","anulada"].includes(f.estado))return;
+    if(enCierre(f.fecha))m.set(f.id,J([f.fecha,f.clienteId,(f.lineas||[]).map(x=>[Number(x.cant)||0,Number(x.precio)||0,x.ivu||"",x.coaCode||"",x.ivuCobrado??null])]));
+    const c=(f.cobros||[]).filter(c=>enCierre(fechaCobro(f,c))).map(c=>J([fechaCobro(f,c),aCts(c.monto),aCts(c.comision),c.metodo||"",c.deposito||""])).sort();
+    if(c.length)m.set(f.id+"|c",J(c));
+  });
+  return m;
+}
+async function guardiaCierre(key,val){
+  if(!(S.cierre||{}).hasta||!/^(txns:|journal$|invoices$|balanceEntries$)/.test(key))return;
+  const prev=await idbGet(coKey(key)),a=huellaCerrada(key,prev),b=huellaCerrada(key,val);
+  if(a.size===b.size&&[...a].every(([k,v])=>b.get(k)===v))return;
+  // Se descarta el cambio y se vuelve a lo último guardado
+  if(/^txns:/.test(key)){const y=Number(key.slice(5));S.allTxns[y]=prev||[];if(y===Number(S.year))S.txns=S.allTxns[y]}
+  else S[key]=prev||[];
+  const msg=`🔒 No se guardó: cambia un mes cerrado (hasta ${nombreMes(S.cierre.hasta)}). Reábrelo en Cierre de periodos o haz un asiento de ajuste.`;
+  updateSidebar();renderContent();toast(msg,6000);
+  throw new Error(msg);
+}
+window.addEventListener("unhandledrejection",e=>{if(String(e.reason&&e.reason.message).startsWith("🔒"))e.preventDefault()});
+function revisionCierre(ym){
+  const Y=ym.slice(0,4),en=f=>String(f||"").slice(0,7)<=ym&&String(f||"").startsWith(Y),R=[],tx=S.txns.filter(t=>en(t.date));
+  const r=(ok,t,tab)=>R.push({ok,t,tab});
+  const P=pruebasLibro();r(P.every(p=>p.ok),P.every(p=>p.ok)?"El libro cuadra con las demás pantallas":"El libro no coincide con alguna pantalla","libros");
+  const sc=tx.filter(t=>t.kind!=="transfer"&&!t.coaCode).length;r(!sc,sc?`${sc} transacciones sin categoría`:"Todas las transacciones tienen categoría","txns");
+  const tr=libroDiario(Y).filter(e=>en(e.fecha)).reduce((a,e)=>a+e.lineas.reduce((b,l)=>b+(l.c==="TRANS"?l.v:0),0),0)/100;   // ya descuenta lo identificado con asientos
+  r(Math.abs(tr)<0.01,Math.abs(tr)<0.01?"Transferencias identificadas":`${fmt(Math.abs(tr))} netos en transferencias por identificar`,"transfers");
+  if(modoFacturacion()==="factura"){
+    const c=conciliarCobros(),dv=planDevoluciones().casadas.filter(x=>en(x.tx.date)).length;
+    const a=c.sinCobro.filter(t=>en(t.date)).length,b=c.sinBanco.filter(t=>en(t.fecha)).length;
+    r(!dv,dv?`${dv} devoluciones sin aplicar`:"Devoluciones aplicadas","reconcile");
+    r(!a&&!b,a||b?`${a} depósitos sin cobro y ${b} cobros sin depósito`:"Cobros conciliados con el banco","reconcile");
+  }
+  const meses=Array.from({length:+ym.slice(5,7)},(_,i)=>i).filter(i=>!S.txns.some(t=>getTxMonth(t)===i)).map(i=>MONTHS[i]);
+  r(!meses.length,meses.length?`Sin transacciones en: ${meses.join(", ")}`:"Hay transacciones en todos los meses","txns");
+  return R;
+}
+function renderCierre(){
+  const h=(S.cierre||{}).hasta||"",Y=Number(S.year),act=hoyISO().slice(0,7);
+  const sig=(()=>{const base=h||`${inicioLibro()-1}-12`,m=+base.slice(5,7),y=+base.slice(0,4);return m===12?`${y+1}-01`:`${y}-${p2(m+1)}`})();
+  const ops=MONTHS.map((n,i)=>`${Y}-${p2(i+1)}`).filter(v=>v>=sig&&v<act);
+  const sel=ops.includes(LIBRO.cierre)?LIBRO.cierre:ops[0];
+  const R=sel?revisionCierre(sel):[];
+  return `<div style="max-width:820px"><div style="font-size:15px;font-weight:600;margin-bottom:5px">Cierre de periodos</div><div style="font-size:11px;color:var(--muted);margin-bottom:14px;line-height:1.7">Al cerrar, la app no deja cambiar fechas, importes ni cuentas hasta ese mes. Las notas sí se pueden editar, y una factura cerrada puede cobrarse en un mes abierto.</div>
+  <div class="card" style="margin-bottom:14px"><div style="font-size:13px;font-weight:600;margin-bottom:10px">${h?`🔒 Cerrado hasta ${nombreMes(h)}`:"🔓 Ningún mes cerrado"}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${MONTHS.map((n,i)=>{const v=`${Y}-${p2(i+1)}`,c=h&&v<=h;return `<span class="tag" style="font-size:11px;padding:5px 9px;background:${c?"rgba(16,185,129,.16)":"rgba(107,114,128,.14)"};color:${c?"#10b981":"var(--muted)"}">${c?"🔒 ":""}${n}</span>`}).join("")}</div></div>
+  ${sel?`<div class="card" style="margin-bottom:14px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><div class="section-title" style="margin:0">Cerrar hasta</div><select onchange="LIBRO.cierre=this.value;renderContent()">${ops.map(v=>`<option value="${v}" ${v===sel?"selected":""}>${nombreMes(v)}</option>`).join("")}</select></div>
+    ${R.map(r=>`<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:5px 0;border-top:1px solid rgba(31,41,55,.5)"><span>${r.ok?'<span style="color:#10b981">✓</span>':'<span style="color:#f59e0b">⚠</span>'} ${escHtml(r.t)}</span>${r.ok?"":`<button class="btn btn-ghost btn-sm" onclick="goTab('${r.tab}')">Revisar</button>`}</div>`).join("")}
+    <div style="margin-top:12px"><button class="btn btn-primary btn-sm" onclick="cerrarHasta('${sel}')">🔒 Cerrar hasta ${nombreMes(sel)}</button></div></div>`
+  :`<div class="card" style="margin-bottom:14px;font-size:12px;color:var(--muted)">No hay meses terminados y abiertos en ${Y}.${!h||sig.slice(0,4)<String(Y)?` El siguiente por cerrar es ${nombreMes(sig)}.`:""}</div>`}
+  ${h?`<div class="card" style="margin-bottom:14px"><div class="section-title">Reabrir</div><div style="font-size:11.5px;color:var(--muted);margin-bottom:9px">Se abre el último mes cerrado. Queda en el registro con su motivo.</div><button class="btn btn-ghost btn-sm" onclick="reabrirUltimo()">🔓 Reabrir ${nombreMes(h)}</button></div>`:""}
+  ${((S.cierre||{}).log||[]).length?`<div class="card"><div class="section-title">Registro</div><table style="font-size:12px"><tbody>${[...S.cierre.log].reverse().map(x=>`<tr><td style="color:var(--muted);white-space:nowrap">${escHtml(String(x.ts).slice(0,10))}</td><td>${x.a==="cerrar"?"🔒 Cerrado hasta":"🔓 Reabierto"} ${nombreMes(x.mes)}${x.motivo?` · ${escHtml(x.motivo)}`:""}${x.avisos?` · <span style="color:#f59e0b">con ${x.avisos} avisos</span>`:""}</td><td style="color:var(--muted);font-size:10.5px">${escHtml(x.por||"")}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`;
+}
+async function anotarCierre(hasta,reg){
+  S.cierre={hasta,log:[...((S.cierre||{}).log||[]),{...reg,ts:new Date().toISOString(),por:USER?USER.email:"local"}]};
+  await dbSet("cierre",S.cierre);renderContent();
+}
+async function cerrarHasta(ym){
+  const av=revisionCierre(ym).filter(r=>!r.ok);
+  if(!confirm(`¿Cerrar los libros hasta ${nombreMes(ym)}?${av.length?`\n\nQuedan ${av.length} avisos:\n· ${av.map(r=>r.t).join("\n· ")}`:""}`))return;
+  await anotarCierre(ym,{a:"cerrar",mes:ym,avisos:av.length});toast(`🔒 Cerrado hasta ${nombreMes(ym)}`);
+}
+async function reabrirUltimo(){
+  const h=S.cierre.hasta;if(!h)return;
+  const motivo=prompt(`Motivo para reabrir ${nombreMes(h)}:`);
+  if(motivo===null)return;
+  if(!motivo.trim())return toast("⚠️ Escribe el motivo: queda en el registro");
+  const m=+h.slice(5,7),y=+h.slice(0,4),ant=m===1?`${y-1}-12`:`${y}-${p2(m-1)}`;
+  await anotarCierre(Number(ant.slice(0,4))<inicioLibro()?"":ant,{a:"reabrir",mes:h,motivo:motivo.trim()});toast(`🔓 ${nombreMes(h)} reabierto`);
 }
 
 async function runMonthlyAnalysis(){
@@ -4751,7 +5046,7 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.2"; //@build
+const BUILD="2026-12-16.3"; //@build
 
 function pintarVersion(){
   const el=document.querySelector(".logo-ver");
@@ -4957,7 +5252,7 @@ function renderIvu(){
 
 function renderContent(){
   const el=document.getElementById("content");
-  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
+  const map={dashboard:renderDashboard,pl:renderPL,balance:renderBalance,projects:renderProjects,budget:renderBudget,cashflow:renderCashflow,taxes:renderTaxes,invoices:renderInvoices,customers:renderCustomers,products:renderProducts,cobros:renderCobros,naturaleza:renderNaturalezaGasto,txns:renderTxns,duena:renderCuentaDuena,cuadre:renderCuadre,reconcile:()=>modoFacturacion()==="factura"?renderConciliaCobros():renderReconcile(),libros:renderLibros,asientos:renderAsientos,cierre:renderCierre,transfers:renderTransfers,accounts:renderAccounts,coa:renderCoa,ai:renderAI,settings:renderSettings};
   const banner=(S.tab==="settings")?"":taxAlertBanner();
   el.innerHTML=banner+(map[S.tab]||renderDashboard)();
 }
