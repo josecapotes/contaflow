@@ -402,18 +402,18 @@ function autoCategory(tx){
 }
 // Empareja cada reverso con el débito gemelo y le copia la categoría (se netean a cero)
 function emparejarReversos(lista){
-  const usados=new Set();
+  const usados=new Set(lista.filter(t=>t.reversoDe).map(t=>t.reversoDe));
   let n=0;
   lista.forEach(t=>{
-    if(t.amount<=0||!REVERSO_RE.test(t.description||""))return;
+    if(t.amount<=0||t.reversoDe||!REVERSO_RE.test(t.description||""))return;
     let mejor=null,mejorD=1e9;
     lista.forEach(u=>{
-      if(u===t||usados.has(u.id)||u.amount>=0)return;
+      if(u===t||usados.has(u.id)||u.amount>=0||u.date>t.date)return;   // se devuelve después de pagar
       if(Math.abs(-u.amount-t.amount)>0.005)return;
       const d=Math.abs(new Date(t.date+"T00:00:00")-new Date(u.date+"T00:00:00"))/86400000;
       if(d<=15&&d<mejorD){mejor=u;mejorD=d}
     });
-    if(mejor){usados.add(mejor.id);t.coaCode=mejor.coaCode;t.kind=mejor.kind;t.note=(t.note?t.note+" · ":"")+`Reverso de: ${(mejor.description||"").slice(0,40)}`;n++}
+    if(mejor){usados.add(mejor.id);t.coaCode=mejor.coaCode;t.kind=mejor.kind;t.reversoDe=mejor.id;t.note=(t.note?t.note+" · ":"")+`Reverso de: ${(mejor.description||"").slice(0,40)}`;n++}
   });
   return n;
 }
@@ -1007,7 +1007,7 @@ async function handleSync(){
       const p=prevId.get(t.id)||prevKey.get(dupKey(t));
       if(!p)return t;
       const r={...t,kind:p.kind??t.kind,coaCode:p.kind==="transfer"?(p.coaCode||""):(p.coaCode||t.coaCode),note:p.note||t.note};
-      ["reconciled","coaManual","aiCategorized"].forEach(k=>{if(p[k])r[k]=p[k]});
+      ["reconciled","coaManual","aiCategorized","reversoDe","ivuPeriodo"].forEach(k=>{if(p[k])r[k]=p[k]});
       return r;
     });
     S.txns=[...kept,...merged];
@@ -1122,15 +1122,15 @@ function renderPL(){
   return avisoDobleConteo()+`<div style="max-width:680px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><div style="font-size:15px;font-weight:600">Estado de Resultados</div><div style="display:flex;gap:8px"><button class="btn btn-purple btn-sm" onclick="aiSummarizePL()">🤖 Resumen IA</button><button class="btn btn-ghost btn-sm" onclick="exportPL()">⬇️ CSV</button><button class="btn btn-primary btn-sm" onclick="printCpaPacket()">🖨 Paquete CPA</button></div></div>
   <div class="card pl-fit" style="margin-bottom:16px"><div style="text-align:center;margin-bottom:18px"><div style="font-family:var(--serif);font-size:20px;font-weight:600">${escHtml(S.settings.companyName)}</div><div style="font-size:12px;color:var(--muted)">Estado de Resultados · Año Fiscal ${S.year} · ${modoFacturacion()==="factura"?"Base de Acumulación":"Base de Efectivo"}</div></div>
   <table class="fit"><tbody><tr class="pl-section"><td colspan="2">INGRESOS</td></tr>${(()=>{const fct=modoFacturacion()==="factura"?cuentasFacturadas():null;return revA.map(a=>{const v=sum(a.code);if(!(v>0))return "";const sf=fct&&!fct.has(a.code);return `<tr class="pl-row"><td>${a.code} · ${escHtml(a.name)}${sf?' <span class="tag tag-gold" style="font-size:9px">sin factura</span>':""}</td><td style="text-align:right;color:#10b981">${fmt(v)}</td></tr>`}).join("")})()}<tr class="pl-total" style="color:#10b981"><td>TOTAL INGRESOS</td><td style="text-align:right">${fmt(tR)}</td></tr>
-  ${(()=>{const cg=expA.filter(a=>esCogs(a.code)&&sum(a.code)>0);if(!cg.length)return "";
+  ${(()=>{const cg=expA.filter(a=>esCogs(a.code)&&Math.abs(sum(a.code))>0.005);if(!cg.length)return "";
     const tc=costoVentas(),ub=utilidadBruta(),mb=margenBruto();
     return `<tr class="pl-section"><td colspan="2">COSTO DE VENTAS</td></tr>`+
-      cg.map(a=>`<tr class="pl-row"><td>${a.code} · ${escHtml(a.name)}</td><td style="text-align:right;color:#ef4444">(${fmt(sum(a.code),true)})</td></tr>`).join("")+
+      cg.map(a=>`<tr class="pl-row"><td>${a.code} · ${escHtml(a.name)}</td><td style="text-align:right;color:#ef4444">${sum(a.code)<0?fmt(-sum(a.code)):`(${fmt(sum(a.code))})`}</td></tr>`).join("")+
       `<tr class="pl-total" style="color:#ef4444"><td>Total Costo de Ventas</td><td style="text-align:right">(${fmt(tc,true)})</td></tr>`+
       `<tr class="pl-net" style="color:${ub>=0?'#10b981':'#ef4444'};background:rgba(16,185,129,.06)"><td>UTILIDAD BRUTA</td><td style="text-align:right">${fmt(ub)}</td></tr>`+
       `<tr><td style="padding:4px 10px 10px;font-size:11px;color:var(--muted)">Margen bruto</td><td style="text-align:right;padding:4px 10px 10px;font-size:11px;color:var(--muted)">${mb.toFixed(1)}%</td></tr>`;
   })()}
-  <tr class="pl-section"><td colspan="2">GASTOS OPERATIVOS</td></tr>${expA.filter(a=>!esCogs(a.code)).map(a=>{const v=sum(a.code);return v>0?`<tr class="pl-row"><td>${a.code} · ${escHtml(a.name)}</td><td style="text-align:right;color:#ef4444">(${fmt(v,true)})</td></tr>`:""}).join("")}<tr class="pl-total" style="color:#ef4444"><td>TOTAL GASTOS</td><td style="text-align:right">(${fmt(tE,true)})</td></tr>
+  <tr class="pl-section"><td colspan="2">GASTOS OPERATIVOS</td></tr>${expA.filter(a=>!esCogs(a.code)).map(a=>{const v=sum(a.code);return Math.abs(v)>0.005?`<tr class="pl-row"><td>${a.code} · ${escHtml(a.name)}</td><td style="text-align:right;color:#ef4444">${v<0?fmt(-v):`(${fmt(v)})`}</td></tr>`:""}).join("")}<tr class="pl-total" style="color:#ef4444"><td>TOTAL GASTOS</td><td style="text-align:right">(${fmt(tE,true)})</td></tr>
   <tr class="pl-net" style="color:${net>=0?'#10b981':'#ef4444'}"><td>UTILIDAD NETA</td><td style="text-align:right">${fmt(net)}</td></tr>${tR>0?`<tr><td style="padding:4px 10px 10px;font-size:11px;color:var(--muted)">Margen</td><td style="text-align:right;padding:4px 10px 10px;font-size:11px;color:${net>=0?'#10b981':'#ef4444'}">${((net/tR)*100).toFixed(1)}%</td></tr>`:""}</tbody></table></div>
   <div id="pl-ai-result"></div>
   ${(()=>{
@@ -1466,7 +1466,7 @@ function renderTxns(){
 async function updateTxCoa(id,code){S.txns=S.txns.map(t=>t.id===id?{...t,coaCode:code,coaManual:true}:t);await saveTxns();updateSidebar();}
 // "Auto" solo toca lo que está sin cuenta o en las genéricas, nunca lo corregido a mano,
 // por la IA o dividido. Para revisar TODO está Configuración → Recategorizar, con vista previa.
-function categoriaProtegida(t){return !!(t.coaManual||t.aiCategorized||t.splitOf||t.isManual)}
+function categoriaProtegida(t){return !!(t.reversoDe||t.coaManual||t.aiCategorized||t.splitOf||t.isManual)}
 let AUTO_ANTES=null;
 async function autoAll(){
   const GEN=["","4090","5900"],cambios=new Map();
@@ -1721,7 +1721,7 @@ function computeAccountBalance(accountId,asOfDate){
 }
 
 function renderCoa(){
-  return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><div style="font-size:15px;font-weight:600">Plan de Cuentas</div><button class="btn btn-primary btn-sm" onclick="showModal('add-coa')">+ Nueva</button></div><div class="card card-sm"><table><thead><tr><th>Código</th><th>Nombre</th><th>Tipo</th><th>Grupo</th><th>Saldo inicial</th><th>Naturaleza</th>${(S.settings.taxProfile||"")==="pr-ivu"?"<th>IVU</th>":""}<th></th></tr></thead><tbody>${S.coa.map(c=>`<tr style="${c.group==="header"?"background:var(--row)":""}"><td style="font-weight:${c.group==="header"?600:400}">${c.code}</td><td style="padding-left:${c.group==="header"?10:22}px">${escHtml(c.name)}</td><td>${c.group!=="header"?`<span class="tag" style="background:${TYPE_COLOR[c.type]||'#6b7280'}20;color:${TYPE_COLOR[c.type]||'#6b7280'};border:1px solid ${TYPE_COLOR[c.type]||'#6b7280'}40;font-size:10px">${c.type}</span>`:""}</td><td style="color:var(--muted);font-size:11px">${c.group}</td><td>${["asset","liability"].includes(c.type)&&c.group!=="header"&&c.group!=="bank"?`<input type="number" step="0.01" value="${c.saldoInicial===undefined?"":c.saldoInicial}" placeholder="—" style="width:92px;font-size:10px;padding:2px 4px" onchange="setSaldoInicial('${c.code}',this.value)">`:""}</td><td>${c.type==="expense"&&c.group!=="header"?`<select onchange="setCatGasto('${c.code}',this.value)" style="font-size:10px;padding:2px 4px">${Object.entries(CAT_GASTO).map(([k,v])=>`<option value="${k}" ${catDeCuenta(c.code)===k?"selected":""}>${v.label}</option>`).join("")}</select>`:""}</td>${(S.settings.taxProfile||"")==="pr-ivu"?`<td>${c.type==="revenue"&&c.group!=="header"?`<select onchange="setCoaIvu('${c.code}',this.value)" style="font-size:10px;padding:2px 4px">${["11.5","4","exento","revisar","sin_clasificar"].map(k=>`<option value="${k}" ${ivuDe(c.code)===k?"selected":""}>${IVU_ETIQUETA[k]}</option>`).join("")}</select>`:""}</td>`:""}<td>${c.group!=="header"?`<button onclick="removeCoa('${c.code}')" style="background:none;border:none;color:var(--muted);cursor:pointer">✕</button>`:""}</td></tr>`).join("")}</tbody></table></div>`;
+  return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><div style="font-size:15px;font-weight:600">Plan de Cuentas</div><button class="btn btn-primary btn-sm" onclick="showModal('add-coa')">+ Nueva</button></div><div class="card card-sm"><table><thead><tr><th>Código</th><th>Nombre</th><th>Tipo</th><th>Grupo</th><th title="Lo que se debía o se tenía al 1 de enero del año que se muestra">Saldo al 1 ene</th><th>Naturaleza</th>${(S.settings.taxProfile||"")==="pr-ivu"?"<th>IVU</th>":""}<th></th></tr></thead><tbody>${S.coa.map(c=>`<tr style="${c.group==="header"?"background:var(--row)":""}"><td style="font-weight:${c.group==="header"?600:400}">${c.code}</td><td style="padding-left:${c.group==="header"?10:22}px">${escHtml(c.name)}</td><td>${c.group!=="header"?`<span class="tag" style="background:${TYPE_COLOR[c.type]||'#6b7280'}20;color:${TYPE_COLOR[c.type]||'#6b7280'};border:1px solid ${TYPE_COLOR[c.type]||'#6b7280'}40;font-size:10px">${c.type}</span>`:""}</td><td style="color:var(--muted);font-size:11px">${c.group}</td><td>${["asset","liability"].includes(c.type)&&c.group!=="header"&&c.group!=="bank"?`<input type="number" step="0.01" value="${c.saldoInicial===undefined?"":c.saldoInicial}" placeholder="—" style="width:92px;font-size:10px;padding:2px 4px" onchange="setSaldoInicial('${c.code}',this.value)" title="Al 1 de enero de ${c.saldoInicialAnio||S.year}">${c.saldoInicial===undefined?"":`<div style="font-size:9px;color:var(--muted)">al 1 ene ${c.saldoInicialAnio||"(primer año)"}</div>`}`:""}</td><td>${c.type==="expense"&&c.group!=="header"?`<select onchange="setCatGasto('${c.code}',this.value)" style="font-size:10px;padding:2px 4px">${Object.entries(CAT_GASTO).map(([k,v])=>`<option value="${k}" ${catDeCuenta(c.code)===k?"selected":""}>${v.label}</option>`).join("")}</select>`:""}</td>${(S.settings.taxProfile||"")==="pr-ivu"?`<td>${c.type==="revenue"&&c.group!=="header"?`<select onchange="setCoaIvu('${c.code}',this.value)" style="font-size:10px;padding:2px 4px">${["11.5","4","exento","revisar","sin_clasificar"].map(k=>`<option value="${k}" ${ivuDe(c.code)===k?"selected":""}>${IVU_ETIQUETA[k]}</option>`).join("")}</select>`:""}</td>`:""}<td>${c.group!=="header"?`<button onclick="removeCoa('${c.code}')" style="background:none;border:none;color:var(--muted);cursor:pointer">✕</button>`:""}</td></tr>`).join("")}</tbody></table></div>`;
 }
 async function setCoaIvu(code,val){
   S.coa=S.coa.map(c=>c.code===code?{...c,ivu:val}:c);
@@ -1817,7 +1817,7 @@ function buildAiContext(){
     L.push(`== FACTURACIÓN (esta empresa trabaja en BASE DE FACTURA) ==`);
     L.push(`- ${fs.length} facturas emitidas en ${S.year} · ${(S.customers||[]).length} clientes · ${(S.products||[]).length} productos`);
     L.push(`- Facturado: ${fmt(fs.reduce((s,f)=>s+calcFactura(f).total,0))} · pendiente de cobro: ${fmt(porCobrar)}`);
-    L.push(`- IVU devengado ${S.year}: estatal ${fmt(iv.estatal)} (cta 2100) + municipal ${fmt(iv.municipal)} (cta 2110)${iv.especial?` + especial 4% ${fmt(iv.especial)} (cta 2120)`:""} = ${fmt(iv.total)}. Remitido a Hacienda: ${fmt(ivuRemitido())}. Pendiente acumulado al cierre de ${S.year}: ${fmt(ivP.pendiente)}${ivP.arrastre?` (incluye ${fmt(ivP.arrastre)} de años anteriores)`:""}.`);
+    L.push(`- IVU devengado ${S.year}: estatal ${fmt(iv.estatal)} (cta 2100) + municipal ${fmt(iv.municipal)} (cta 2110)${iv.especial?` + especial 4% ${fmt(iv.especial)} (cta 2120)`:""} = ${fmt(iv.total)}. Remitido a Hacienda hasta el cierre: ${fmt(ivP.remitido)}. Pendiente acumulado al cierre de ${S.year}: ${fmt(ivP.pendiente)}${ivP.arrastre?` (incluye ${fmt(ivP.arrastre)} de años anteriores)`:""}.`);
     L.push(`- Base gravable ${fmt(iv.baseGravable)} · ventas exentas ${fmt(iv.exento)}`);
     const top=fs.map(f=>({c:nombreCliente(f.clienteId),v:calcFactura(f).total})).reduce((m,x)=>{m[x.c]=(m[x.c]||0)+x.v;return m},{});
     const t5=Object.entries(top).sort((a,b)=>b[1]-a[1]).slice(0,5);
@@ -2186,8 +2186,8 @@ function estadoFactura(f){
   if(f.estado==="borrador"||f.estado==="anulada")return f.estado;
   const b=balanceFactura(f);
   if(b<=0.005)return "pagada";
+  if(f.vence&&f.vence<new Date().toISOString().slice(0,10))return "vencida";   // aunque tenga pagos parciales
   if((Number(f.cobrado)||0)>0.005)return "parcial";
-  if(f.vence&&f.vence<new Date().toISOString().slice(0,10))return "vencida";
   return "emitida";
 }
 const EST_COLOR={borrador:"#6b7280",emitida:"#3b82f6",parcial:"#f59e0b",pagada:"#10b981",vencida:"#ef4444",anulada:"#6b7280"};
@@ -2364,6 +2364,25 @@ async function deleteProduct(id){
 
 // ══ FACTURAS ══
 let FEDIT=null;   // factura en edición
+// Todo lo que deben los clientes hoy, de cualquier año, por días desde el vencimiento
+function antiguedadCobrar(){
+  const hoy=new Date().toISOString().slice(0,10);
+  const l=(S.invoices||[]).filter(f=>!["borrador","anulada"].includes(estadoFactura(f))&&balanceFactura(f)>0.005).map(f=>{
+    const ref=f.vence||f.fecha;
+    return {f,b:balanceFactura(f),dias:ref&&ref<hoy?Math.round(daysDiff(hoy,ref)):0,sinVence:!f.vence};
+  }).sort((a,b)=>b.dias-a.dias);
+  const T=[["Al día",0,0],["1–30 días",1,30],["31–60",31,60],["61–90",61,90],["Más de 90",91,1e9]];
+  return {l,tramos:T.map(([n,a,b])=>({n,m:l.filter(x=>x.dias>=a&&x.dias<=b).reduce((s,x)=>s+x.b,0)}))};
+}
+function cardAntiguedad(){
+  const {l,tramos}=antiguedadCobrar();
+  if(!l.length)return "";
+  return `<div class="card" style="margin-bottom:16px"><div class="section-title">Lo que te deben hoy · ${fmt(l.reduce((s,x)=>s+x.b,0))}</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">${tramos.map((t,i)=>`<div style="flex:1;min-width:105px"><div style="font-size:10.5px;color:var(--muted)">${t.n}</div><div style="font-size:14px;font-weight:600;color:${t.m<0.005?"var(--muted)":i===0?"#10b981":i<3?"#f59e0b":"#ef4444"}">${fmt(t.m)}</div></div>`).join("")}</div>
+    <div style="overflow-x:auto;max-height:240px;overflow-y:auto"><table style="font-size:12px"><thead><tr><th>Factura</th><th>Cliente</th><th>Vence</th><th style="text-align:right">Días</th><th style="text-align:right">Debe</th></tr></thead><tbody>
+    ${l.map(x=>`<tr style="cursor:pointer" onclick="verFactura('${x.f.id}')"><td style="font-family:ui-monospace,monospace;font-size:11px">${escHtml(x.f.numero||"")}</td><td>${escHtml(nombreCliente(x.f.clienteId))}</td><td style="color:var(--muted);white-space:nowrap">${x.sinVence?`emitida ${escHtml(x.f.fecha)}`:escHtml(x.f.vence)}</td><td style="text-align:right">${x.dias||"—"}</td><td style="text-align:right;font-weight:600">${fmt(x.b)}</td></tr>`).join("")}
+    </tbody></table></div>${l.some(x=>x.sinVence)?`<div style="font-size:10.5px;color:var(--muted);margin-top:7px">Las que no tienen vencimiento se cuentan desde la fecha de emisión.</div>`:""}</div>`;
+}
 function renderInvoices(){
   const fs=facturasDelAnio().sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha)));
   const vivas=fs.filter(f=>!["borrador","anulada"].includes(estadoFactura(f)));
@@ -2371,7 +2390,7 @@ function renderInvoices(){
   const arrCob=arrastreCobrar();
   const porCobrar=vivas.reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0)+arrCob;
   const iv=ivuDevengado();
-  const vencidas=vivas.filter(f=>estadoFactura(f)==="vencida");
+  const vencidas=(S.invoices||[]).filter(f=>String(f.fecha||"")<=`${S.year}-12-31`&&estadoFactura(f)==="vencida");
   const filas=fs.map(f=>{
     const t=calcFactura(f),e=estadoFactura(f),b=balanceFactura(f);
     return `<tr style="cursor:pointer" onclick="verFactura('${f.id}')">
@@ -2396,6 +2415,7 @@ function renderInvoices(){
     <div class="card kpi"><div class="kpi-label">IVU devengado</div><div class="kpi-val" style="color:var(--red)">${fmt(iv.total)}</div><div class="kpi-sub">sobre ${fmt(iv.baseGravable)} gravable</div></div>
     <div class="card kpi"><div class="kpi-label">Ventas exentas</div><div class="kpi-val">${fmt(iv.exento)}</div><div class="kpi-sub">seminarios y revendedores</div></div>
   </div>
+  ${cardAntiguedad()}
   ${fs.length?`<div class="card" style="padding:0;overflow-x:auto"><table style="font-size:12.5px"><thead><tr><th>Número</th><th>Fecha</th><th>Cliente</th><th style="text-align:right">Subtotal</th><th style="text-align:right">IVU</th><th style="text-align:right">Total</th><th style="text-align:right">Balance</th><th>Estado</th></tr></thead><tbody>${filas}</tbody></table></div>`
   :`<div class="card" style="text-align:center;padding:38px"><div style="font-size:13px;color:var(--muted);line-height:1.8">Todavía no hay facturas en ${S.year}.<br>Necesitas al menos un cliente antes de emitir la primera.</div><div style="margin-top:14px"><button class="btn btn-primary btn-sm" onclick="nuevaFactura()">+ Crear la primera</button></div></div>`}
   </div>`;
@@ -2701,15 +2721,53 @@ function txnsDe(anio){return (!anio||Number(anio)===Number(S.year))?S.txns:(S.al
 // IVU sin remitir de años anteriores. Solo cuenta años con banco cargado: sin él no se
 // puede saber qué se pagó, y se inventaría una deuda.
 function ivuArrastre(){
-  return Math.round((S.years||[]).filter(y=>Number(y)<Number(S.year)&&(S.allTxns[y]||[]).length)
-    .reduce((s,y)=>s+ivuDevengado(undefined,y).total-ivuRemitido(undefined,y),0)*100)/100;
+  return Math.round(aniosIvu().filter(y=>y<Number(S.year))
+    .reduce((a,y)=>a+ivuDevengado(undefined,y).total-ivuRemitido(undefined,y),0)*100)/100;
+}
+function aniosIvu(){   // años con banco cargado hasta el que está en pantalla
+  return [...new Set([...(S.years||[]).map(Number).filter(y=>(txnsDe(y)||[]).length),Number(S.year)])].filter(y=>y<=Number(S.year));
+}
+const CTAS_IVU=["2100","2110","2120"];
+// Un pago cubre el mes anterior salvo que se indique otro: la planilla vence el 20 del mes siguiente
+function periodoPorDefecto(fecha){
+  let y=+String(fecha).slice(0,4),m=+String(fecha).slice(5,7)-1;
+  if(m<1){m=12;y--}
+  return `${y}-${String(m).padStart(2,"0")}`;
+}
+function ivuPagos(){
+  const out=[];
+  [...new Set([...(S.years||[]).map(Number),Number(S.year)])].forEach(y=>{
+    const l=txnsDe(y),porId=new Map(l.map(t=>[t.id,t]));
+    l.filter(t=>t.kind!=="transfer"&&CTAS_IVU.includes(t.coaCode)).forEach(t=>{
+      const o=t.reversoDe&&porId.get(t.reversoDe)||t;      // una devolución sigue al pago que anula
+      out.push({id:t.id,anio:y,fecha:t.date,desc:t.description,monto:-t.amount,
+        periodo:t.ivuPeriodo||o.ivuPeriodo||periodoPorDefecto(o.date),fijo:!!(t.ivuPeriodo||o.ivuPeriodo)});
+    });
+  });
+  return out.sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
+}
+async function setIvuPeriodo(id,anio,val){
+  const l=txnsDe(anio).map(t=>{if(t.id!==id)return t;const r={...t};if(val)r.ivuPeriodo=val;else delete r.ivuPeriodo;return r});
+  if(Number(anio)===Number(S.year)){S.txns=l;await saveTxns()}
+  else{S.allTxns[anio]=l;await dbSet(`txns:${anio}`,l)}
+  renderContent();toast(val?`✅ Pago asignado a ${val}`:"Pago con periodo automático");
+}
+function cardPagosIvu(){
+  const Y=String(S.year),ps=ivuPagos().filter(p=>p.periodo.startsWith(Y)||String(p.fecha).startsWith(Y));
+  if(!ps.length)return "";
+  const ops=[Number(S.year)-1,Number(S.year)].flatMap(y=>MONTHS.map((n,i)=>({v:`${y}-${String(i+1).padStart(2,"0")}`,n:`${n} ${y}`})));
+  return `<div class="card" style="margin-top:14px"><div class="section-title">Pagos a Hacienda y periodo que cubren</div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.7;margin-bottom:9px">Si no indicas nada, se supone que el pago cubre el mes anterior. Compáralo con SURI y corrige lo que no coincida. Si un pago cubre varios meses, divídelo con ⇋ en Transacciones y asigna cada parte.</div>
+    <div style="overflow-x:auto"><table style="font-size:12px"><thead><tr><th>Fecha</th><th>Descripción</th><th style="text-align:right">Monto</th><th>Periodo</th></tr></thead><tbody>
+    ${ps.map(p=>`<tr><td style="color:var(--muted);white-space:nowrap">${escHtml(p.fecha)}</td><td>${escHtml(p.desc)}</td><td style="text-align:right">${fmt(p.monto)}</td>
+      <td><select style="font-size:11px;padding:3px 6px" onchange="setIvuPeriodo('${escHtml(p.id)}',${p.anio},this.value)"><option value="">Automático${p.fijo?"":` (${p.periodo})`}</option>${(ops.some(o=>o.v===p.periodo)?ops:[{v:p.periodo,n:p.periodo},...ops]).map(o=>`<option value="${o.v}" ${p.fijo&&o.v===p.periodo?"selected":""}>${o.n}</option>`).join("")}</select></td></tr>`).join("")}
+    </tbody></table></div></div>`;
 }
 function ivuRemitido(mes,anio){
-  // Pagos a Hacienda registrados contra las cuentas de pasivo de IVU
-  const ctas=[CTA_IVU_ESTATAL,CTA_IVU_MUNICIPAL,CTA_IVU_ESPECIAL];
-  return txnsDe(anio).filter(t=>t.kind!=="transfer"&&ctas.includes(t.coaCode)&&t.amount<0
-      &&(mes===undefined||(+String(t.date).slice(5,7)-1)===mes))
-    .reduce((s,t)=>s+Math.abs(t.amount),0);
+  // Lo pagado PARA ese periodo, sin importar cuándo salió del banco
+  const y=String(anio||S.year);
+  return Math.round(ivuPagos().filter(p=>p.periodo.startsWith(y)&&(mes===undefined||(+p.periodo.slice(5,7)-1)===mes))
+    .reduce((a,p)=>a+p.monto,0)*100)/100;
 }
 function renderIvuFacturado(){
   const r=ivuRates(), co=activeCompany(), hoy=new Date().toISOString().slice(0,10);
@@ -2734,7 +2792,7 @@ function renderIvuFacturado(){
       <td style="text-align:right">${d.especial?fmt(d.especial):"—"}</td>
       <td style="text-align:right;font-weight:600">${fmt(d.total)}</td>
       <td style="text-align:right;color:#10b981">${rem?fmt(rem):"—"}</td>
-      <td style="text-align:right;font-weight:600;color:${pend>0.005?"var(--red)":"var(--muted)"}">${pend>0.005?fmt(pend):"✓"}</td>
+      <td style="text-align:right;font-weight:600;color:${pend>0.005?"var(--red)":"var(--muted)"}">${pend>0.005?fmt(pend):(pend<-0.005?`<span style="color:var(--gold)">${fmt(-pend)} de más</span>`:"✓")}</td>
       <td><span class="tag ${vencido?"tag-red":"tag-gold"}" style="font-size:9.5px;white-space:nowrap">${vence}${vencido?" ⚠":""}</span></td>
     </tr>`);
   }
@@ -2759,6 +2817,8 @@ function renderIvuFacturado(){
     <th style="text-align:right">Estatal</th><th style="text-align:right">Municipal</th><th style="text-align:right">Especial</th><th style="text-align:right">Devengado</th>
     <th style="text-align:right">Remitido</th><th style="text-align:right">Pendiente</th><th>Vence</th></tr></thead><tbody>${filas.join("")}</tbody></table></div>`
   :`<div class="card" style="text-align:center;padding:36px"><div style="font-size:13px;color:var(--muted);line-height:1.8">Sin facturas emitidas en ${S.year}.<br>En base de factura el IVU se calcula desde las facturas, no desde el banco.</div></div>`}
+
+  ${cardPagosIvu()}
 
   <div class="card" style="margin-top:14px">
     <div class="section-title">Cómo se registra el IVU</div>
@@ -3088,7 +3148,9 @@ function ingresoPorCuenta(mes){
       .forEach(t=>{map[t.coaCode]=(map[t.coaCode]||0)+t.amount});
   }else{
     S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&(mes===undefined||getTxMonth(t)===mes))
-      .forEach(t=>{const c=t.coaCode||"4090";map[c]=(map[c]||0)+t.amount});
+      .forEach(t=>{const c=t.coaCode||"4090",cta=S.coa.find(x=>x.code===c);
+        if(cta&&cta.type!=="revenue")return;   // reembolsos y préstamos no son ingreso
+        map[c]=(map[c]||0)+t.amount});
   }
   return map;
 }
@@ -3104,10 +3166,11 @@ function ingresoTotal(mes){return Object.values(ingresoPorCuenta(mes)).reduce((s
 function ingresoDeCuenta(code){return ingresoPorCuenta()[code]||0}
 function gastoPorCuenta(mes){
   const map={};
-  S.txns.filter(t=>t.kind!=="transfer"&&t.amount<0&&(mes===undefined||getTxMonth(t)===mes))
+  // Un importe positivo en una cuenta de gasto es una devolución: resta
+  S.txns.filter(t=>t.kind!=="transfer"&&(t.amount<0||t.coaCode)&&(mes===undefined||getTxMonth(t)===mes))
     .forEach(t=>{const c=t.coaCode||"5900";
       if((S.coa.find(x=>x.code===c)||{}).type!=="expense")return;   // pagos de IVU y de préstamo no son gasto
-      map[c]=(map[c]||0)+Math.abs(t.amount)});
+      map[c]=(map[c]||0)-t.amount});
   if(modoFacturacion()==="factura"){
     // Envíos y cargos cobrados al cliente que se imputan a una cuenta de gasto: la reducen.
     facturasDelAnio().forEach(f=>{
@@ -3490,7 +3553,7 @@ function entradasPasivo(){
   // Préstamos recibidos: entran a caja pero no son ingreso
   return S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&(()=>{
     const c=S.coa.find(x=>x.code===t.coaCode);
-    return c&&c.type!=="revenue"&&c.code!==CTA_POR_COBRAR;   // cobros de factura sí son ingreso ya reconocido
+    return c&&c.type!=="revenue"&&c.type!=="expense"&&c.code!==CTA_POR_COBRAR;   // cobros de factura sí son ingreso ya reconocido
   })()).reduce((s,t)=>s+t.amount,0);
 }
 function cobrosDelAnio(){
@@ -3545,7 +3608,7 @@ function renderCuadre(){
       ${fila("Utilidad neta según el Estado de Resultados",q.utilidad,"",1)}
       ${q.devengado?fila("± Diferencia entre lo vendido y lo cobrado",-q.noCobrado,`Vendido sin IVU ${fmt(q.facturado)} · cobrado con IVU ${fmt(q.cobrado)}. El IVU cobrado entra a caja aunque no sea ingreso.`):""}
       ${fila("− Salidas que no son gasto",-q.pasivoOut,perfilPR()?"Pago del préstamo, remisión de IVU, retiros":"Pago del préstamo, retiros del dueño")}
-      ${fila("+ Entradas que no son ingreso",q.pasivoIn,"Préstamos recibidos")}
+      ${fila("+ Entradas que no son ingreso",q.pasivoIn,"Préstamos recibidos y otras entradas a cuentas de balance")}
       ${fila("+ Transferencias netas a otras cuentas",q.transf,"Dinero movido a cuentas que no están cargadas en la app")}
       <tr><td style="font-weight:600;padding:8px 0;border-top:1px solid var(--border)">= Movimiento de caja que debería verse</td><td style="text-align:right;font-weight:600;border-top:1px solid var(--border);padding:8px 0;font-variant-numeric:tabular-nums">${fmt(q.esperado)}</td></tr>
       ${fila("Movimiento real del banco",q.banco,"Suma de todas las transacciones cargadas",1)}
@@ -3685,9 +3748,12 @@ function cuentasPorCobrarAuto(){
   return Math.round(facturasPorCobrarAlCierre().reduce((s,x)=>s+x.b,0)*100)/100;
 }
 function ivuPorRemitirAuto(){
-  const d=ivuDevengado(), r=ivuRemitido(), arrastre=ivuArrastre();
-  const pend=Math.round((d.total-r+arrastre)*100)/100;
-  return {estatal:d.estatal,municipal:d.municipal,especial:d.especial,devengado:d.total,remitido:r,arrastre,pendiente:pend};
+  // Para el Balance: lo que se debía al 31 de diciembre. Un pago hecho en enero todavía era deuda.
+  const d=ivuDevengado(),corte=`${S.year}-12-31`,ps=ivuPagos().filter(p=>p.fecha<=corte);
+  const pag=y=>ps.filter(p=>p.periodo.startsWith(String(y))).reduce((a,p)=>a+p.monto,0);
+  const rd=n=>Math.round(n*100)/100;
+  const r=rd(pag(S.year)),arrastre=rd(aniosIvu().filter(y=>y<Number(S.year)).reduce((a,y)=>a+ivuDevengado(undefined,y).total-pag(y),0));
+  return {estatal:d.estatal,municipal:d.municipal,especial:d.especial,devengado:d.total,remitido:r,arrastre,pendiente:rd(d.total-r+arrastre)};
 }
 function efectivoEnCajaAuto(){
   // Cobros en efectivo, hasta el cierre del año, cuyo destino NO fue una cuenta bancaria
@@ -3696,11 +3762,26 @@ function efectivoEnCajaAuto(){
     .filter(c=>c.metodo==="efectivo"&&/cash|caja/i.test(c.deposito||""))
     .reduce((s,c)=>s+(Number(c.monto)||0),0)*100)/100;
 }
-function saldoCuentaAuto(code){
-  // OJO: esto es el MOVIMIENTO del año, no el saldo. El saldo real necesita
-  // el saldo inicial, que se captura en el Plan de Cuentas.
-  return Math.round(S.txns.filter(t=>t.kind!=="transfer"&&t.coaCode===code)
+function saldoCuentaAuto(code,anio){
+  // OJO: esto es el MOVIMIENTO del año, no el saldo.
+  return Math.round(txnsDe(anio).filter(t=>t.kind!=="transfer"&&t.coaCode===code)
     .reduce((s,t)=>s+t.amount,0)*100)/100;
+}
+// Saldo de una cuenta de balance al cierre del año en pantalla, arrastrando los anteriores.
+// Pasivo: lo recibido sube la deuda y lo pagado la baja. Activo: al revés.
+function saldoAlCierre(cta){
+  const sg=cta.type==="liability"?1:-1, Y=Number(S.year);
+  const mov=y=>sg*saldoCuentaAuto(cta.code,y);
+  const ini=saldoInicialDe(cta.code);
+  const conDatos=(S.years||[]).map(Number).filter(y=>(txnsDe(y)||[]).length).sort((a,b)=>a-b);
+  const base=Number(cta.saldoInicialAnio)||Math.min(...conDatos,Y);   // el saldo inicial es al 1 de enero de este año
+  let apertura=ini||0;
+  if(base<=Y)conDatos.filter(y=>y>=base&&y<Y).forEach(y=>apertura+=mov(y));
+  else conDatos.filter(y=>y>=Y&&y<base).forEach(y=>apertura-=mov(y));
+  const rd=n=>Math.round(n*100)/100,m=mov(Y);
+  const tx=S.txns.filter(t=>t.kind!=="transfer"&&t.coaCode===cta.code);
+  return {ini,base,apertura:rd(apertura),mov:rd(m),saldo:rd(apertura+m),
+    entro:rd(tx.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0)),salio:rd(tx.filter(t=>t.amount<0).reduce((a,t)=>a-t.amount,0))};
 }
 function saldoInicialDe(code){
   const c=S.coa.find(x=>x.code===code);
@@ -3709,9 +3790,9 @@ function saldoInicialDe(code){
 }
 async function setSaldoInicial(code,val){
   const v=(val===""||val===null)?undefined:Number(val)||0;
-  S.coa=S.coa.map(c=>c.code===code?{...c,saldoInicial:v}:c);
+  S.coa=S.coa.map(c=>c.code===code?{...c,saldoInicial:v,saldoInicialAnio:v===undefined?undefined:S.year}:c);
   await saveCoa();renderContent();
-  toast(v===undefined?`${code}: saldo inicial borrado`:`${code}: saldo inicial ${fmt(v)}`);
+  toast(v===undefined?`${code}: saldo inicial borrado`:`${code}: saldo al 1 de enero de ${S.year}: ${fmt(v)}`);
 }
 function partidasAutoBalance(){
   const out={activos:[],pasivos:[]};
@@ -3727,22 +3808,22 @@ function partidasAutoBalance(){
   if(Math.abs(iv.pendiente)>0.005)out.pasivos.push({id:"auto_ivu",name:"IVU por Remitir a Hacienda",amount:iv.pendiente,
     note:`Devengado ${fmt(iv.devengado)} − remitido ${fmt(iv.remitido)} · estatal ${fmt(iv.estatal)} + municipal ${fmt(iv.municipal)}${Math.abs(iv.arrastre)>0.005?` · ${fmt(iv.arrastre)} viene de años anteriores`:""}`,auto:1});
   S.coa.filter(c=>c.type==="asset"&&c.group!=="header"&&c.group!=="bank"&&c.code!==CTA_POR_COBRAR).forEach(c=>{
-    const mov=-saldoCuentaAuto(c.code);
-    const ini=saldoInicialDe(c.code);
-    if(Math.abs(mov)<0.005&&!ini)return;
+    const q=saldoAlCierre(c);
+    if(Math.abs(q.saldo)<0.005&&Math.abs(q.mov)<0.005)return;
     const base=c.code===CTA_DUENA?"Anticipos a la dueña pendientes de justificar":"Movimiento del libro en esta cuenta";
-    out.activos.push({id:"auto_"+c.code,name:`${c.code} ${c.name}`,amount:(ini||0)+mov,
-      note:ini!==null?`Saldo inicial ${fmt(ini)} + movimiento ${fmt(mov)} · ${base}`
-        :`⚠️ Solo el movimiento de ${S.year} (${fmt(mov)}) — falta el saldo inicial, ponlo en Plan de Cuentas`,auto:1});
+    out.activos.push({id:"auto_"+c.code,name:`${c.code} ${c.name}`,amount:q.saldo,
+      note:`${q.ini===null?"⚠️ Falta el saldo inicial, ponlo en Plan de Cuentas · ":""}Saldo al 1 ene ${S.year} ${fmt(q.apertura)} + movimiento ${fmt(q.mov)} · ${base}`,auto:1});
   });
-  // Cualquier cuenta de pasivo del plan de cuentas con movimiento en el libro
+  // Cualquier cuenta de pasivo del plan de cuentas con saldo
   S.coa.filter(c=>c.type==="liability"&&c.group!=="header"&&!["2100","2110","2120"].includes(c.code)).forEach(c=>{
-    const mov=-saldoCuentaAuto(c.code);
-    const ini=saldoInicialDe(c.code);
-    if(Math.abs(mov)<0.005&&!ini)return;
-    out.pasivos.push({id:"auto_"+c.code,name:`${c.code} ${c.name}`,amount:(ini||0)+mov,
-      note:ini!==null?`Saldo inicial ${fmt(ini)} + movimiento ${fmt(mov)}`
-        :`⚠️ Solo el movimiento de ${S.year} (${fmt(mov)}) — NO es el saldo real. Falta el saldo inicial.`,auto:1});
+    const q=saldoAlCierre(c);
+    if(Math.abs(q.saldo)<0.005&&Math.abs(q.mov)<0.005)return;
+    const det=`Saldo al 1 ene ${S.year} ${fmt(q.apertura)} + recibido ${fmt(q.entro)} − pagado ${fmt(q.salio)}`;
+    // Sin saldo inicial no puede haber deuda negativa: se pagó deuda que venía de antes y no está registrada.
+    const falta=q.ini===null&&q.saldo<-0.005;
+    out.pasivos.push({id:"auto_"+c.code,name:`${c.code} ${c.name}`,amount:falta?0:q.saldo,
+      note:falta?`⚠️ Deuda real desconocida. Se ha pagado ${fmt(-q.saldo)} más de lo recibido: falta el saldo inicial, de al menos esa cantidad. Ponlo en Plan de Cuentas · ${det}`
+        :(q.ini===null?"⚠️ Falta el saldo inicial, ponlo en Plan de Cuentas · ":"")+det,auto:1});
   });
   return out;
 }
@@ -3757,7 +3838,8 @@ function cobrosConciliables(){
 }
 function conciliarCobros(){
   const cobros=cobrosConciliables();
-  const depos=S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&t.coaCode===CTA_POR_COBRAR);
+  // Las devoluciones no son cobros: se muestran aparte y no se emparejan con facturas
+  const depos=S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&t.coaCode===CTA_POR_COBRAR&&!esDevolucion(t));
   const usados=new Set();
   const casados=[],sinBanco=[];
   cobros.forEach(c=>{
@@ -3807,6 +3889,57 @@ function conciliarCobros(){
   resto.forEach(t=>{const r=clasificaNoCobro(t);if(r)noCobro.push({tx:t,...r});else sinCobro.push(t)});
   return {cobros,depos,casados,lotes,sinBanco:sinBanco2,sinCobro,noCobro};
 }
+// ═══ DEVOLUCIONES ═══
+// Dinero que volvió: pagos rechazados por el banco y reembolsos de suplidores.
+// No son cobros de cliente ni ingresos: anulan el pago original, en su misma cuenta.
+function esDevolucion(t){
+  if(t.amount<=0)return false;
+  return REVERSO_RE.test(t.description||"")||!!cuentaReembolso(t);
+}
+function cuentaReembolso(t){
+  const d=`${t.description||""} ${t.counterparty||""}`.toLowerCase();
+  if(!perfilPR()||INCOME_PR.some(r=>r.re.test(d)))return "";
+  const r=RULES_PR.find(r=>r.re.test(d)),c=r&&S.coa.find(x=>x.code===r.code);
+  return c&&c.type==="expense"?r.code:"";
+}
+function planDevoluciones(){
+  const copia=S.txns.map(t=>({...t}));
+  const pend=new Set(copia.filter(t=>t.kind!=="transfer"&&t.coaCode===CTA_POR_COBRAR&&!t.reversoDe&&esDevolucion(t)).map(t=>t.id));
+  emparejarReversos(copia);
+  const porId=new Map(copia.map(t=>[t.id,t])),casadas=[],sueltas=[];
+  copia.filter(t=>pend.has(t.id)).forEach(t=>{
+    if(t.reversoDe)casadas.push({tx:t,orig:porId.get(t.reversoDe)});
+    else{const c=cuentaReembolso(t);if(c)casadas.push({tx:{...t,coaCode:c},orig:null});else sueltas.push(t)}
+  });
+  return {casadas,sueltas};
+}
+async function aplicarDevoluciones(){
+  const {casadas}=planDevoluciones();
+  if(!casadas.length)return toast("Nada que aplicar");
+  const m=casadas.reduce((a,x)=>a+x.tx.amount,0);
+  if(!confirm(`Sacar ${casadas.length} devoluciones por ${fmt(m)} de Cuentas por Cobrar y ponerlas en la cuenta del pago original?\n\nEl gasto de esas cuentas bajará por ese importe.`))return;
+  const cam=new Map(casadas.map(x=>[x.tx.id,x]));
+  S.txns=S.txns.map(t=>{const x=cam.get(t.id);if(!x)return t;
+    return x.orig?{...t,coaCode:x.tx.coaCode,kind:x.tx.kind,note:x.tx.note,reversoDe:x.orig.id}
+      :{...t,coaCode:x.tx.coaCode,coaManual:true,note:(t.note?t.note+" · ":"")+"Reembolso de suplidor"}});
+  await saveTxns();updateSidebar();renderContent();
+  toast(`✅ ${casadas.length} devoluciones aplicadas`);
+}
+function cardDevoluciones(){
+  const {casadas,sueltas}=planDevoluciones();
+  if(!casadas.length&&!sueltas.length)return "";
+  const cta=c=>{const x=S.coa.find(y=>y.code===c);return x?`${x.code} · ${x.name}`:(c||"transferencia")};
+  const todas=[...casadas.map(x=>x.tx),...sueltas];
+  return `<div class="card" style="margin-bottom:14px;border-color:rgba(139,92,246,.35)">
+    <div style="font-size:12.5px;font-weight:600;color:#8b5cf6;margin-bottom:5px">↩︎ ${todas.length} pagos devueltos o reembolsos · ${fmt(todas.reduce((a,t)=>a+t.amount,0))}</div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.7;margin-bottom:9px">Dinero que salió y volvió. Está en Cuentas por Cobrar como si lo hubiera pagado un cliente. Al aplicarlo, anula el pago original en su misma cuenta.</div>
+    <div style="overflow-x:auto;max-height:260px;overflow-y:auto"><table style="font-size:11.5px"><thead><tr><th>Fecha</th><th>Devolución</th><th style="text-align:right">Monto</th><th>Pago original</th><th>Va a</th></tr></thead><tbody>
+    ${casadas.map(({tx,orig})=>`<tr><td style="color:var(--muted);white-space:nowrap">${escHtml(tx.date)}</td><td>${escHtml(tx.description)}</td><td style="text-align:right">${fmt(tx.amount)}</td><td style="font-size:10.5px;color:var(--muted)">${orig?escHtml(`${orig.date} · ${orig.description}`):"reembolso de suplidor"}</td><td style="font-size:10.5px">${escHtml(tx.kind==="transfer"?"transferencia":cta(tx.coaCode))}</td></tr>`).join("")}
+    ${sueltas.map(t=>`<tr><td style="color:var(--muted);white-space:nowrap">${escHtml(t.date)}</td><td>${escHtml(t.description)}</td><td style="text-align:right">${fmt(t.amount)}</td><td colspan="2" style="font-size:10.5px;color:#f59e0b">sin pago original a la vista — elige su cuenta en Transacciones</td></tr>`).join("")}
+    </tbody></table></div>
+    ${casadas.length?`<div style="margin-top:10px"><button class="btn btn-primary btn-sm" onclick="aplicarDevoluciones()">Aplicar ${casadas.length} devoluciones</button></div>`:""}
+  </div>`;
+}
 async function reclasificarNoCobro(code){
   const cta=S.coa.find(c=>c.code===code);
   if(!cta)return toast(`⚠️ La cuenta ${code} no existe en el plan de cuentas`);
@@ -3844,6 +3977,7 @@ function renderConciliaCobros(){
     <div class="card kpi"><div class="kpi-label">Cobros por vías al banco</div><div class="kpi-val">${r.cobros.length}</div><div class="kpi-sub">de ${todosLosCobros().length} cobros</div></div>
   </div>
 
+  ${cardDevoluciones()}
   ${r.lotes.length?`<div class="card" style="margin-bottom:14px;border-color:rgba(16,185,129,.28)">
     <div style="font-size:12.5px;font-weight:600;color:#10b981;margin-bottom:5px">${r.lotes.length} depósitos que traían varios cobros juntos</div>
     <div style="font-size:11px;color:var(--muted);line-height:1.7;margin-bottom:9px">Stripe y PayPal liquidan en lotes, y los cheques y el efectivo se depositan de varios en uno. Estos cuadran al centavo como grupo.</div>
@@ -4196,8 +4330,15 @@ function taxQuarters(){
 function fiscalDeadlines(){
   if((S.settings.taxProfile||"fl-llc")==="pr-ivu"){
     const out=[];
-    for(let m=0;m<12;m++){
-      const d=modoFacturacion()==="factura"?ivuDevengado(m):ivuMensual(m);
+    if(modoFacturacion()==="factura"){
+      // Desde diciembre anterior, que vence en enero. Lo ya pagado no se avisa.
+      for(let i=-1;i<12;i++){
+        const m=i<0?11:i,y=i<0?Number(S.year)-1:Number(S.year);
+        const pend=Math.round((ivuDevengado(m,y).total-ivuRemitido(m,y))*100)/100;
+        if(pend>0.005)out.push({fecha:ivuVencimiento(y,m),evento:`Planilla Mensual de IVU (SC 2915) · ${MONTHS[m]} ${y}`,monto:pend});
+      }
+    }else for(let m=0;m<12;m++){
+      const d=ivuMensual(m);
       if(d.total<=0)continue;
       out.push({fecha:ivuVencimiento(S.year,m),evento:`Planilla Mensual de IVU (SC 2915) · ${MONTHS[m]}`,monto:d.total});
     }
@@ -4294,7 +4435,7 @@ function printCpaPacket(){
   <table><tr><th>Cuenta</th><th class="n">Monto</th></tr>
   ${revA.map(a=>{const v=sum(a.code);return v>0?r(`${a.code} · ${escHtml(a.name)}`,v):""}).join("")}
   ${r("TOTAL INGRESOS",tR,1)}
-  ${expA.map(a=>{const v=sum(a.code);return v>0?r(`${a.code} · ${escHtml(a.name)}`,-v):""}).join("")}
+  ${expA.map(a=>{const v=sum(a.code);return Math.abs(v)>0.005?r(`${a.code} · ${escHtml(a.name)}`,-v):""}).join("")}
   ${r("TOTAL GASTOS",-tE,1)}${r("UTILIDAD NETA",net,1)}
   </table>
   <div class="note">Margen neto: ${tR>0?((net/tR)*100).toFixed(1):"0.0"}% · ${S.txns.filter(t=>t.kind!=="transfer").length} transacciones operativas${sinCat?` · <strong>${sinCat} sin categorizar</strong>`:""}.</div>
@@ -4610,7 +4751,7 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.1"; //@build
+const BUILD="2026-12-16.2"; //@build
 
 function pintarVersion(){
   const el=document.querySelector(".logo-ver");
