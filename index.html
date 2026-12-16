@@ -486,11 +486,13 @@ function idbKeys(){return new Promise((res,rej)=>{const tx=db.transaction("store
 // --- Almacén híbrido: nube primero, caché local de respaldo ---
 async function dbGetRaw(k){
   if(sb&&USER&&!OFFLINE){
+    const pend=await leerMeta("__pend");
+    if(pend[k])return await idbGet(k);   // hay un cambio local sin subir: la nube NO lo pisa
     try{
-      const {data,error}=await sb.from("app_data").select("value").eq("user_id",USER.id).eq("key",k).maybeSingle();
+      const {data,error}=await sb.from("app_data").select("value,updated_at").eq("user_id",USER.id).eq("key",k).maybeSingle();
       if(error)throw error;
       const val=data?data.value:null;
-      if(val!==null)await idbSet(k,val);
+      if(val!==null){await idbSet(k,val);await anotarMeta("__ver",k,data.updated_at||null);}
       return val;
     }catch(e){console.warn("Lectura nube falló, uso caché local:",e.message);return await idbGet(k);}
   }
@@ -500,11 +502,100 @@ async function dbSetRaw(k,v){
   await idbSet(k,v); // siempre guarda local primero
   if(sb&&USER&&!OFFLINE){
     try{
-      const {error}=await sb.from("app_data").upsert({user_id:USER.id,key:k,value:v,updated_at:new Date().toISOString()},{onConflict:"user_id,key"});
-      if(error)throw error;
-    }catch(e){console.warn("Escritura nube falló:",e.message);toast("⚠️ Sin conexión — guardado solo local");}
+      await subirClave(k,v);
+      await anotarMeta("__pend",k,undefined);
+    }catch(e){
+      console.warn("Escritura nube falló:",e.message);
+      await anotarMeta("__pend",k,{uid:USER.id,ts:new Date().toISOString()});
+      toast("⚠️ Sin conexión — guardado aquí; se subirá al reconectar");
+    }
+  }else if(OFFLINE){
+    const uid=await idbGet("__user");
+    if(uid)await anotarMeta("__pend",k,{uid,ts:new Date().toISOString()});
   }
+  pintarPendientes();
 }
+// ═══ CAMBIOS PENDIENTES DE SUBIR ═══
+// __pend: claves cambiadas sin conexión · __ver: versión de la nube que vimos por última vez.
+// Las claves que empiezan por "__" son internas y nunca se suben.
+let __metaCola=Promise.resolve();
+async function leerMeta(nombre){return (await idbGet(nombre))||{}}
+function anotarMeta(nombre,k,v){   // en cola: dos guardados a la vez no se pisan
+  __metaCola=__metaCola.catch(()=>{}).then(async()=>{
+    const m=await leerMeta(nombre);
+    if(v===undefined){if(!(k in m))return;delete m[k]}else m[k]=v;
+    await idbSet(nombre,m);
+  });
+  return __metaCola;
+}
+async function subirClave(k,v){
+  const {data,error}=await sb.from("app_data").upsert({user_id:USER.id,key:k,value:v,updated_at:new Date().toISOString()},{onConflict:"user_id,key"}).select("updated_at").maybeSingle();
+  if(error)throw error;
+  await anotarMeta("__ver",k,data?data.updated_at:null);
+}
+function nombreClave(k){
+  const p=String(k).split(":"),co=p[0]==="co"?((S.companies||[]).find(c=>c.id===p[1])||{}).name||p[1]:"";
+  const base=p[0]==="co"?p.slice(2).join(":"):k;
+  const N={settings:"Configuración",coa:"Plan de cuentas",bankAccts:"Cuentas bancarias",years:"Años",budget:"Presupuesto",
+    balanceEntries:"Balance (manual)",aiMessages:"Conversación IA",customers:"Clientes",products:"Productos",invoices:"Facturas",projects:"Proyectos",companies:"Empresas",activeCompany:"Empresa activa"};
+  return (base.startsWith("txns:")?`Transacciones ${base.slice(5)}`:(N[base]||base))+(co?` · ${co}`:"");
+}
+let __subiendo=false;
+async function subirPendientes(){
+  if(!sb||!USER||OFFLINE||__subiendo)return {n:0,nube:0};
+  __subiendo=true;
+  let n=0,nube=0;
+  try{
+    const ver=await leerMeta("__ver");
+    for(const [k,info] of Object.entries(await leerMeta("__pend"))){
+      const local=await idbGet(k);
+      if(info.uid!==USER.id){           // era de otra cuenta: se aparta, no se mezcla
+        await idbSet(`__bak:${info.uid}:${k}:${Date.now()}`,local);
+        await anotarMeta("__pend",k,undefined);continue;
+      }
+      try{
+        const {data,error}=await sb.from("app_data").select("value,updated_at").eq("user_id",USER.id).eq("key",k).maybeSingle();
+        if(error)throw error;
+        const igual=data&&JSON.stringify(data.value)===JSON.stringify(local);
+        const cambio=data&&!igual&&(!ver[k]||new Date(data.updated_at).getTime()!==new Date(ver[k]).getTime());
+        if(cambio){
+          const mio=confirm(`«${nombreClave(k)}» cambió en la nube y también aquí sin conexión.\n\nAceptar = conservar lo de ESTE dispositivo\nCancelar = conservar lo de la NUBE\n\nLa versión descartada queda guardada en este navegador.`);
+          await idbSet(`__bak:${USER.id}:${k}:${Date.now()}`,mio?data.value:local);
+          if(!mio){
+            await idbSet(k,data.value);await anotarMeta("__ver",k,data.updated_at);
+            await anotarMeta("__pend",k,undefined);nube++;continue;
+          }
+        }
+        if(igual)await anotarMeta("__ver",k,data.updated_at);else await subirClave(k,local);
+        // Si se editó otra vez mientras subía, sigue pendiente
+        const ahora=(await leerMeta("__pend"))[k];
+        if(!ahora||ahora.ts===info.ts)await anotarMeta("__pend",k,undefined);
+        n++;
+      }catch(e){console.warn("Sigue pendiente:",k,e.message)}
+    }
+  }finally{__subiendo=false}
+  await pintarPendientes();
+  return {n,nube};
+}
+async function reintentarPendientes(){
+  if(!Object.keys(await leerMeta("__pend")).length)return;
+  const r=await subirPendientes();
+  if(r.nube){await loadState();syncCompanyIntoSettings();updateSidebar();renderContent();}
+  if(r.n)toast(`☁️ ${r.n} cambio${r.n===1?"":"s"} pendiente${r.n===1?"":"s"} subido${r.n===1?"":"s"}`);
+}
+async function pintarPendientes(){
+  const n=Object.keys(await leerMeta("__pend")).length;
+  let el=document.getElementById("pend-pill");
+  if(!n){if(el)el.remove();return}
+  if(!el){
+    el=document.createElement("button");el.id="pend-pill";el.onclick=()=>reintentarPendientes();
+    el.style.cssText="position:fixed;bottom:18px;left:18px;z-index:9998;background:#f59e0b;color:#111827;border:none;border-radius:9px;padding:9px 13px;font-size:11.5px;font-weight:600;cursor:pointer";
+    document.body.appendChild(el);
+  }
+  el.textContent=`⚠️ ${n} sin subir a la nube${OFFLINE?"":" · reintentar"}`;
+}
+window.addEventListener("online",()=>reintentarPendientes());
+setInterval(()=>{if(navigator.onLine)reintentarPendientes()},60000);
 
 
 // ═══════════════════════════════════════════════════════════
@@ -735,7 +826,7 @@ async function authSignup(){
 }
 async function authOfflineMode(){
   OFFLINE=true;document.getElementById("auth-gate").style.display="none";
-  await bootApp();toast("📴 Modo local — los cambios NO se sincronizan");
+  await bootApp();pintarPendientes();toast("📴 Modo local — los cambios se guardan aquí y se suben cuando inicies sesión");
 }
 async function authLogout(){
   if(!confirm("¿Cerrar sesión? Tus datos quedan guardados en la nube."))return;
@@ -744,8 +835,11 @@ async function authLogout(){
 }
 async function startApp(){
   document.getElementById("auth-gate").style.display="none";
+  OFFLINE=false;
+  await idbSet("__user",USER.id);
+  await subirPendientes();      // primero lo que quedó sin subir; después se lee la nube
   await bootApp();
-  const local=await idbKeys();
+  const local=(await idbKeys()).filter(k=>!String(k).startsWith("__"));
   const hasCloud=await dbGet("years");
   if(local.length&&!hasCloud)showModal("migrate");
 }
@@ -754,7 +848,7 @@ async function runMigration(){
   if(!sb||!USER)return toast("⚠️ Necesitas estar conectado");
   toast("⏳ Subiendo datos a la nube…");
   try{
-    const keys=await idbKeys();let n=0;
+    const keys=(await idbKeys()).filter(k=>!String(k).startsWith("__"));let n=0;
     for(const k of keys){
       const v=await idbGet(k);
       if(v===undefined||v===null)continue;
@@ -899,15 +993,23 @@ async function handleSync(){
     const acctMap=await buildAccountMap();
     if(!Object.keys(acctMap).length)throw new Error("No pude emparejar las cuentas. ¿Coinciden los últimos 4 dígitos en la pestaña Cuentas?");
     setMsg("Descargando transacciones…");
-    const fetched=await syncMercury(S.year,acctMap);
+    // Una transacción dividida ya vive en sus partes: no se vuelve a traer la original
+    const divididas=new Set(S.txns.filter(t=>t.splitOf).map(t=>t.splitOf));
+    const fetched=(await syncMercury(S.year,acctMap)).filter(t=>!divididas.has(t.id));
     // FUSIÓN (no borra): conserva manuales, CSV, conciliaciones. Actualiza por id + dedup por fecha|desc|monto.
     const dupKey=t=>`${t.date}|${t.description}|${t.amount}`;
     const fetchedIds=new Set(fetched.map(t=>t.id));
     const fetchedKeys=new Set(fetched.map(dupKey));
-    const kept=S.txns.filter(t=>!fetchedIds.has(t.id)&&!fetchedKeys.has(dupKey(t)));
-    // Preserva marcas de conciliación previas si el id coincide
-    const prevRecon={};S.txns.forEach(t=>{if(t.reconciled)prevRecon[t.id]=true});
-    const merged=fetched.map(t=>prevRecon[t.id]?{...t,reconciled:true}:t);
+    const kept=S.txns.filter(t=>t.splitOf||(!divididas.has(t.id)&&!fetchedIds.has(t.id)&&!fetchedKeys.has(dupKey(t))));
+    // Lo que ya existía conserva cuenta, tipo, nota y conciliación; de Mercury solo se actualizan los datos del banco
+    const prevId=new Map(S.txns.map(t=>[t.id,t])),prevKey=new Map(S.txns.filter(t=>!fetchedIds.has(t.id)&&!t.splitOf).map(t=>[dupKey(t),t]));
+    const merged=fetched.map(t=>{
+      const p=prevId.get(t.id)||prevKey.get(dupKey(t));
+      if(!p)return t;
+      const r={...t,kind:p.kind??t.kind,coaCode:p.kind==="transfer"?(p.coaCode||""):(p.coaCode||t.coaCode),note:p.note||t.note};
+      ["reconciled","coaManual","aiCategorized"].forEach(k=>{if(p[k])r[k]=p[k]});
+      return r;
+    });
     S.txns=[...kept,...merged];
     if(!S.years.includes(S.year)){S.years=[...S.years,S.year].sort();await saveYears();}
     await saveTxns();updateSidebar();renderContent();
@@ -966,10 +1068,10 @@ function updateSidebar(){
   document.getElementById("sidebar-company").textContent=S.settings.companyName?.split(",")[0]||"";
   const sub=document.getElementById("topbar-sub");
   if(sub)sub.textContent=[S.settings.state,S.settings.entity].filter(Boolean).join(" · ")||"—";
-  const net=S.txns.filter(t=>t.kind!=="transfer").reduce((s,t)=>s+t.amount,0);
+  const net=utilidadNeta();
   const el=document.getElementById("sidebar-net");
   el.textContent=fmt(net);el.style.color=net>=0?"#10b981":"#ef4444";
-  document.getElementById("sidebar-meta").textContent=`${S.year} · ${S.txns.length} transacciones`;
+  document.getElementById("sidebar-meta").textContent=`${S.year} · ${S.txns.filter(t=>t.kind!=="transfer").length} transacciones`;
 }
 
 function renderDashboard(){
@@ -1060,13 +1162,16 @@ async function aiSummarizePL(){
 function exportPL(){
   const revA=S.coa.filter(c=>c.type==="revenue"&&c.group!=="header");
   const expA=S.coa.filter(c=>c.type==="expense"&&c.group!=="header");
-  const sum=code=>S.txns.filter(t=>t.coaCode===code).reduce((s,t)=>s+Math.abs(t.amount),0);
-  const tR=revA.reduce((s,a)=>s+sum(a.code),0),tE=expA.reduce((s,a)=>s+sum(a.code),0);
-  let csv=`ESTADO DE RESULTADOS\n${S.settings.companyName}\nAño ${S.year}\n\nCódigo,Cuenta,Monto\n`;
-  revA.forEach(a=>{const v=sum(a.code);if(v>0)csv+=`${a.code},"${a.name}",${v.toFixed(2)}\n`});
-  csv+=`,,TOTAL INGRESOS,${tR.toFixed(2)}\n`;
-  expA.forEach(a=>{const v=sum(a.code);if(v>0)csv+=`${a.code},"${a.name}",-${v.toFixed(2)}\n`});
-  csv+=`,,TOTAL GASTOS,-${tE.toFixed(2)}\n,,UTILIDAD NETA,${(tR-tE).toFixed(2)}\n`;
+  const ing=ingresoPorCuenta(),gas=gastoPorCuenta();
+  const tR=ingresoTotal(),tE=gastoTotal();
+  const q=v=>`"${String(v||"").replace(/"/g,'""')}"`;
+  let csv=`ESTADO DE RESULTADOS\n${q(S.settings.companyName)}\nAño ${S.year}\n\nCódigo,Cuenta,Monto\n`;
+  revA.forEach(a=>{const v=ing[a.code]||0;if(Math.abs(v)>0.005)csv+=`${a.code},${q(a.name)},${v.toFixed(2)}\n`});
+  const otros=tR-revA.reduce((s,a)=>s+(ing[a.code]||0),0);
+  if(Math.abs(otros)>0.005)csv+=`,Otras entradas (reembolsos y cuentas que no son de ingreso),${otros.toFixed(2)}\n`;
+  csv+=`,TOTAL INGRESOS,${tR.toFixed(2)}\n`;
+  expA.forEach(a=>{const v=gas[a.code]||0;if(Math.abs(v)>0.005)csv+=`${a.code},${q(a.name)},${(-v).toFixed(2)}\n`});
+  csv+=`,TOTAL GASTOS,${(-tE).toFixed(2)}\n,UTILIDAD NETA,${(tR-tE).toFixed(2)}\n`;
   downloadFile(`PL_${S.year}.csv`,csv,"text/csv");
 }
 
@@ -1079,7 +1184,7 @@ function renderBalance(){
   const auto=partidasAutoBalance();
   const allAssets=[...bankAssets,...auto.activos,...assetE],allLiabs=[...bankLiabs,...auto.pasivos,...liabE];
   const tA=allAssets.reduce((s,e)=>s+e.amount,0),tL=allLiabs.reduce((s,e)=>s+e.amount,0);
-  const netInc=S.txns.filter(t=>t.kind!=="transfer").reduce((s,t)=>s+t.amount,0);
+  const netInc=utilidadNeta();
   const eq=tA-tL;
   const priorYears=S.years.filter(y=>y<S.year);
   const priorCount=priorYears.reduce((s,y)=>s+((S.allTxns[y]||[]).length),0);
@@ -1320,7 +1425,7 @@ function renderCashflow(){
   let run=0;
   const rows=[...hist.filter(m=>m.has||m.m<=curM),...proj].map(mo=>{run+=mo.net;return`<tr style="${mo.isP?'opacity:.65':''}"><td style="color:var(--muted)">${mo.lbl}</td><td style="text-align:right;color:#10b981">${mo.inc>0?fmt(mo.inc):"—"}</td><td style="text-align:right;color:#ef4444">${mo.exp>0?fmt(mo.exp):"—"}</td><td style="text-align:right;color:${mo.net>=0?'#10b981':'#ef4444'};font-weight:600">${fmt(mo.net)}</td><td style="text-align:right;color:${run>=0?'#3b82f6':'#8b5cf6'};font-weight:600">${fmt(run)}</td>${mo.isP?'<td><span class="tag tag-purple" style="font-size:9px">Proy.</span></td>':'<td></td>'}</tr>`;}).join("");
   const totalNet=txs.reduce((s,t)=>s+t.amount,0);
-  return`<div style="max-width:800px"><div style="font-size:15px;font-weight:600;margin-bottom:14px">Flujo de Caja · ${S.year}</div><div class="grid" style="margin-bottom:16px"><div class="card kpi"><div class="kpi-label">Flujo Acumulado</div><div class="kpi-val" style="color:${totalNet>=0?'#3b82f6':'#8b5cf6'}">${fmt(totalNet)}</div></div><div class="card kpi"><div class="kpi-label">Prom. Ing./mes</div><div class="kpi-val" style="color:#10b981">${fmt(avgI)}</div><div class="kpi-sub">${actM.length} meses activos</div></div><div class="card kpi"><div class="kpi-label">Prom. Gas./mes</div><div class="kpi-val" style="color:#ef4444">${fmt(avgE)}</div></div><div class="card kpi"><div class="kpi-label">Proyección 3 meses</div><div class="kpi-val" style="color:${(avgI*3-avgE*3)>=0?'#10b981':'#ef4444'}">${fmt(avgI*3-avgE*3)}</div></div></div><div class="card"><div class="section-title">Flujo Mensual y Acumulado</div><div style="overflow-x:auto"><table style="font-size:11px;min-width:500px"><thead><tr><th>Mes</th><th style="text-align:right;color:#10b981">Ingresos</th><th style="text-align:right;color:#ef4444">Gastos</th><th style="text-align:right">Neto</th><th style="text-align:right;color:#3b82f6">Acumulado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div style="margin-top:10px;font-size:11px;color:var(--muted)">* Proyección basada en promedio histórico.</div></div></div>`;
+  return`<div style="max-width:800px"><div style="font-size:15px;font-weight:600;margin-bottom:5px">Flujo de Caja · ${S.year}</div><div style="font-size:11px;color:var(--muted);margin-bottom:14px">Dinero que entró y salió, sin transferencias. No es la utilidad: la del año es <strong>${fmt(utilidadNeta())}</strong>.</div><div class="grid" style="margin-bottom:16px"><div class="card kpi"><div class="kpi-label">Flujo Acumulado</div><div class="kpi-val" style="color:${totalNet>=0?'#3b82f6':'#8b5cf6'}">${fmt(totalNet)}</div></div><div class="card kpi"><div class="kpi-label">Prom. Ing./mes</div><div class="kpi-val" style="color:#10b981">${fmt(avgI)}</div><div class="kpi-sub">${actM.length} meses activos</div></div><div class="card kpi"><div class="kpi-label">Prom. Gas./mes</div><div class="kpi-val" style="color:#ef4444">${fmt(avgE)}</div></div><div class="card kpi"><div class="kpi-label">Proyección 3 meses</div><div class="kpi-val" style="color:${(avgI*3-avgE*3)>=0?'#10b981':'#ef4444'}">${fmt(avgI*3-avgE*3)}</div></div></div><div class="card"><div class="section-title">Flujo Mensual y Acumulado</div><div style="overflow-x:auto"><table style="font-size:11px;min-width:500px"><thead><tr><th>Mes</th><th style="text-align:right;color:#10b981">Ingresos</th><th style="text-align:right;color:#ef4444">Gastos</th><th style="text-align:right">Neto</th><th style="text-align:right;color:#3b82f6">Acumulado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div style="margin-top:10px;font-size:11px;color:var(--muted)">* Proyección basada en promedio histórico.</div></div></div>`;
 }
 
 function renderTaxes(){
@@ -1328,7 +1433,7 @@ function renderTaxes(){
   if((S.settings.taxProfile||"fl-llc")==="pr-ivu")return modoFacturacion()==="factura"?renderIvuFacturado():renderIvu();
   if((S.settings.taxProfile||"fl-llc")!=="fl-llc"){
     const co=activeCompany();
-    const neto=txs.filter(t=>t.kind!=="transfer").reduce((s,t)=>s+t.amount,0);
+    const neto=utilidadNeta();
     return`<div style="max-width:720px">
       <div style="font-size:15px;font-weight:600;margin-bottom:6px">Impuestos · ${S.year}</div>
       <div style="font-size:11px;color:var(--muted);margin-bottom:16px">${escHtml(co.name)} · ${escHtml(co.entity||"—")} · ${escHtml(co.state||"—")}</div>
@@ -1343,9 +1448,9 @@ function renderTaxes(){
       </div>
     </div>`;
   }
-  const qData=QUARTERS.map(q=>{const inc=txs.filter(t=>t.amount>0&&q.months.includes(getTxMonth(t))).reduce((s,t)=>s+t.amount,0);const exp=txs.filter(t=>t.amount<0&&q.months.includes(getTxMonth(t))).reduce((s,t)=>s+Math.abs(t.amount),0);const net=inc-exp,se=net>0?net*.9235*.153:0,it=net>0?(net-se/2)*.10:0;const due=q.label==="Q1"?"Apr 15":q.label==="Q2"?"Jun 15":q.label==="Q3"?"Sep 15":"Jan 15";return{q:q.label,inc,exp,net,se,it,tot:se+it,due};});
-  const aN=txs.reduce((s,t)=>s+t.amount,0),aSE=aN>0?aN*.9235*.153:0,aIT=aN>0?(aN-aSE/2)*.10:0,aTot=aSE+aIT;
-  return`<div style="max-width:800px"><div style="font-size:15px;font-weight:600;margin-bottom:6px">Estimado de Impuestos · ${S.year}</div><div style="font-size:11px;color:var(--muted);margin-bottom:16px">Florida LLC Pass-Through · Form 1040 + Schedule C + SE</div>
+  const qData=taxQuarters();
+  const aN=utilidadNeta(),aSE=aN>0?aN*.9235*.153:0,aIT=aN>0?(aN-aSE/2)*.10:0,aTot=aSE+aIT;
+  return`<div style="max-width:800px"><div style="font-size:15px;font-weight:600;margin-bottom:6px">Estimado de Impuestos · ${S.year}</div><div style="font-size:11px;color:var(--muted);margin-bottom:16px">Florida LLC Pass-Through · Form 1040 + Schedule C + SE<br>⚠️ Si el dueño es residente bona fide de Puerto Rico, confirma con tu CPA qué planillas y pagos aplican.</div>
   <div class="grid" style="margin-bottom:16px"><div class="card kpi"><div class="kpi-label">Utilidad Bruta</div><div class="kpi-val" style="color:#10b981">${fmt(utilidadBruta())}</div><div class="kpi-sub">Margen bruto ${margenBruto().toFixed(1)}% · costo ${fmt(costoVentas())}</div></div><div class="card kpi"><div class="kpi-label">Utilidad Neta</div><div class="kpi-val" style="color:${aN>=0?'#10b981':'#ef4444'}">${fmt(aN)}</div></div><div class="card kpi"><div class="kpi-label">SE Tax Est.</div><div class="kpi-val" style="color:var(--red)">${fmt(aSE)}</div><div class="kpi-sub">15.3% × 92.35%</div></div><div class="card kpi"><div class="kpi-label">Income Tax Est.</div><div class="kpi-val" style="color:var(--red)">${fmt(aIT)}</div><div class="kpi-sub">~10% bracket</div></div><div class="card kpi"><div class="kpi-label">Total Impuestos</div><div class="kpi-val" style="color:var(--red)">${fmt(aTot)}</div><div class="kpi-sub">${aN>0?((aTot/aN)*100).toFixed(1)+"% efectivo":"—"}</div></div></div>
   <div class="card card-sm" style="margin-bottom:16px"><div class="section-title">Pagos Trimestrales (Form 1040-ES)</div><div style="overflow-x:auto"><table style="font-size:11px;min-width:580px"><thead><tr><th>Q</th><th style="text-align:right;color:#10b981">Ing.</th><th style="text-align:right;color:#ef4444">Gas.</th><th style="text-align:right">Neto</th><th style="text-align:right">SE Tax</th><th style="text-align:right">Inc. Tax</th><th style="text-align:right;color:var(--red)">Total</th><th>Vence</th></tr></thead><tbody>${qData.map(q=>`<tr><td style="font-weight:600;color:var(--gold)">${q.q}</td><td style="text-align:right;color:#10b981">${q.inc>0?fmt(q.inc):"—"}</td><td style="text-align:right;color:#ef4444">${q.exp>0?fmt(q.exp):"—"}</td><td style="text-align:right;color:${q.net>=0?'#10b981':'#ef4444'};font-weight:600">${fmt(q.net)}</td><td style="text-align:right;color:var(--muted)">${q.se>0?fmt(q.se):"—"}</td><td style="text-align:right;color:var(--muted)">${q.it>0?fmt(q.it):"—"}</td><td style="text-align:right;color:var(--red);font-weight:600">${q.tot>0?fmt(q.tot):"$0"}</td><td><span class="tag tag-gold">${q.due}</span></td></tr>`).join("")}</tbody></table></div></div>
   <div style="display:flex;gap:14px;flex-wrap:wrap"><div class="card" style="flex:1;min-width:220px;border-color:rgba(245,158,11,.3);background:rgba(245,158,11,.05)"><div style="font-size:12px;font-weight:600;color:var(--gold);margin-bottom:10px">📅 Calendario Fiscal</div>${[{d:"Abr 15",e:"Form 1040 + Schedule C + Q1"},{d:"May 1",e:"Sunbiz Annual Report ($138.75)"},{d:"Jun 15",e:"Pago Q2 estimado"},{d:"Sep 15",e:"Pago Q3 estimado"},{d:"Ene 15",e:"Pago Q4 estimado"}].map(x=>`<div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid rgba(31,41,55,.5)"><span style="color:var(--gold);font-size:11px;min-width:60px">${x.d}</span><span style="font-size:11px">${x.e}</span></div>`).join("")}</div>
@@ -1355,11 +1460,35 @@ function renderTaxes(){
 function renderTxns(){
   const lc=S.coa.filter(c=>c.group!=="header");
   const filtered=S.txns.filter(t=>{const q=S.filterSearch.toLowerCase();if(q&&!`${t.description} ${t.counterparty}`.toLowerCase().includes(q))return false;if(S.filterCode&&t.coaCode!==S.filterCode)return false;if(S.filterSign==="income"&&t.amount<=0)return false;if(S.filterSign==="expense"&&t.amount>=0)return false;return true;}).sort((a,b)=>b.date.localeCompare(a.date));
-  return`<div class="card card-sm" style="margin-bottom:14px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="tx-search" style="width:200px" placeholder="🔍 Buscar..." value="${escHtml(S.filterSearch)}" oninput="S.filterSearch=this.value;renderContent()"><select style="max-width:220px" onchange="S.filterCode=this.value;renderContent()"><option value="">Todas las categorías</option>${lc.map(c=>`<option value="${c.code}" ${c.code===S.filterCode?"selected":""}>${c.code} – ${escHtml(c.name)}</option>`).join("")}</select><select onchange="S.filterSign=this.value;renderContent()"><option value="" ${!S.filterSign?"selected":""}>Todos</option><option value="income" ${S.filterSign==="income"?"selected":""}>Ingresos</option><option value="expense" ${S.filterSign==="expense"?"selected":""}>Gastos</option></select><div style="flex:1"></div><button class="btn btn-purple btn-sm" onclick="aiCategorizeTxns()">🤖 Categorizar IA</button><button class="btn btn-ghost btn-sm" onclick="autoAll()">⚡ Auto</button><button class="btn btn-primary btn-sm" onclick="showModal('add-tx')">+ Manual</button></div></div>
+  return`<div class="card card-sm" style="margin-bottom:14px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="tx-search" style="width:200px" placeholder="🔍 Buscar..." value="${escHtml(S.filterSearch)}" oninput="S.filterSearch=this.value;renderContent()"><select style="max-width:220px" onchange="S.filterCode=this.value;renderContent()"><option value="">Todas las categorías</option>${lc.map(c=>`<option value="${c.code}" ${c.code===S.filterCode?"selected":""}>${c.code} – ${escHtml(c.name)}</option>`).join("")}</select><select onchange="S.filterSign=this.value;renderContent()"><option value="" ${!S.filterSign?"selected":""}>Todos</option><option value="income" ${S.filterSign==="income"?"selected":""}>Ingresos</option><option value="expense" ${S.filterSign==="expense"?"selected":""}>Gastos</option></select><div style="flex:1"></div><button class="btn btn-purple btn-sm" onclick="aiCategorizeTxns()">🤖 Categorizar IA</button><button class="btn btn-ghost btn-sm" onclick="autoAll()">⚡ Auto</button>${hayAutoDeshacer()?`<button class="btn btn-ghost btn-sm" onclick="deshacerAuto()">↩︎ Deshacer Auto</button>`:""}<button class="btn btn-primary btn-sm" onclick="showModal('add-tx')">+ Manual</button></div></div>
   <div class="card card-sm"><div style="font-size:11px;color:var(--muted);margin-bottom:10px">${filtered.length} transacciones · <span id="ai-cat-status"></span></div><div style="overflow-x:auto"><table><thead><tr><th>Fecha</th><th>Descripción</th><th class="hide-mobile">Contraparte</th><th>Categoría</th><th style="text-align:right">Monto</th><th></th></tr></thead><tbody>${filtered.map(t=>{const opts=lc.map(c=>`<option value="${c.code}" ${c.code===t.coaCode?"selected":""}>${c.code} – ${escHtml(c.name)}</option>`).join("");return`<tr><td style="color:var(--muted);white-space:nowrap;font-size:11px">${fmtDateFull(t.date)}</td><td style="max-width:200px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(t.description)}</div>${t.note?`<div style="font-size:10px;color:var(--muted)">${escHtml(t.note)}</div>`:""}${t.isManual?'<span class="tag tag-gold">Manual</span>':""}${t.aiCategorized?'<span class="tag tag-purple">IA</span>':""}${t.kind==="transfer"?'<span class="tag" style="background:#3b82f622;color:#3b82f6">🔄 Transferencia</span>':""}${t.reconciled?'<span class="tag" style="background:#10b98122;color:#10b981">✓ Conciliada</span>':""}${t.splitOf?'<span class="tag" style="background:#8b5cf622;color:#8b5cf6">⇋ Parte de división</span>':""}</td><td class="hide-mobile" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)">${escHtml(t.counterparty)}</td><td><select style="font-size:11px;max-width:200px" onchange="updateTxCoa('${t.id}',this.value)"><option value="">Sin categoría</option>${opts}</select></td><td style="text-align:right;color:${t.amount>=0?'#10b981':'#ef4444'};font-weight:600;white-space:nowrap">${fmt(t.amount)}</td><td style="white-space:nowrap"><button onclick="showSplit('${t.id}')" title="Dividir en varias cuentas" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:13px">⇋</button>${t.isManual?`<button onclick="deleteTx('${t.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:13px">✕</button>`:""}</td></tr>`;}).join("")}${filtered.length===0?`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:30px">Sin resultados</td></tr>`:""}</tbody></table></div></div>`;
 }
-async function updateTxCoa(id,code){S.txns=S.txns.map(t=>t.id===id?{...t,coaCode:code}:t);await saveTxns();updateSidebar();}
-async function autoAll(){S.txns=S.txns.map(t=>t.kind==="transfer"?t:{...t,coaCode:autoCategory(t)});await saveTxns();renderContent();toast("✅ Auto-categorización completa")}
+async function updateTxCoa(id,code){S.txns=S.txns.map(t=>t.id===id?{...t,coaCode:code,coaManual:true}:t);await saveTxns();updateSidebar();}
+// "Auto" solo toca lo que está sin cuenta o en las genéricas, nunca lo corregido a mano,
+// por la IA o dividido. Para revisar TODO está Configuración → Recategorizar, con vista previa.
+function categoriaProtegida(t){return !!(t.coaManual||t.aiCategorized||t.splitOf||t.isManual)}
+let AUTO_ANTES=null;
+async function autoAll(){
+  const GEN=["","4090","5900"],cambios=new Map();
+  S.txns.forEach(t=>{
+    if(t.kind==="transfer"||categoriaProtegida(t)||!GEN.includes(t.coaCode||""))return;
+    const c=autoCategory(t);
+    if(c!==(t.coaCode||""))cambios.set(t.id,c);
+  });
+  if(!cambios.size)return toast("Nada que categorizar: no hay movimientos sin cuenta que las reglas reconozcan");
+  if(!confirm(`Se asignará cuenta a ${cambios.size} movimiento${cambios.size===1?"":"s"} sin categoría o en cuentas genéricas (4090, 5900).\n\nLos demás no se tocan. ¿Continuar?`))return;
+  AUTO_ANTES={key:coKey(`txns:${S.year}`),prev:new Map(S.txns.filter(t=>cambios.has(t.id)).map(t=>[t.id,t.coaCode||""])),nuevo:cambios};
+  S.txns=S.txns.map(t=>cambios.has(t.id)?{...t,coaCode:cambios.get(t.id)}:t);
+  await saveTxns();updateSidebar();renderContent();
+  toast(`✅ ${cambios.size} categorizadas — puedes deshacerlo aquí mismo`);
+}
+function hayAutoDeshacer(){return !!(AUTO_ANTES&&AUTO_ANTES.key===coKey(`txns:${S.year}`))}
+async function deshacerAuto(){
+  if(!hayAutoDeshacer())return;
+  const {prev,nuevo}=AUTO_ANTES;
+  S.txns=S.txns.map(t=>prev.has(t.id)&&t.coaCode===nuevo.get(t.id)&&!categoriaProtegida(t)?{...t,coaCode:prev.get(t.id)}:t);
+  AUTO_ANTES=null;await saveTxns();updateSidebar();renderContent();toast("↩︎ Auto deshecho");
+}
 async function deleteTx(id){S.txns=S.txns.filter(t=>t.id!==id);await saveTxns();renderContent();updateSidebar();}
 
 // ═══ CONCILIACIÓN BANCARIA ═══
@@ -1612,9 +1741,7 @@ function buildAiContext(){
   const L=[];
   const today=new Date(), iso=today.toISOString().slice(0,10);
   const op=S.txns.filter(t=>t.kind!=="transfer");
-  const rev=op.filter(t=>t.amount>0).reduce((s,t)=>s+t.amount,0);
-  const exp=op.filter(t=>t.amount<0).reduce((s,t)=>s+Math.abs(t.amount),0);
-  const net=rev-exp;
+  const rev=ingresoTotal(), exp=gastoTotal(), net=utilidadNeta();   // las mismas cifras del P&L
 
   L.push(`Eres el CFO digital de José Capote para ${S.settings.companyName} (${S.settings.entity}, ${S.settings.state}).`);
   L.push(`FECHA DE HOY: ${iso}. AÑO FISCAL EN PANTALLA: ${S.year}.`);
@@ -1622,12 +1749,13 @@ function buildAiContext(){
   L.push(``);
   L.push(`== RESUMEN ${S.year} ==`);
   L.push(`Ingresos ${fmt(rev)} | Gastos ${fmt(exp)} | Utilidad ${fmt(net)} | Margen ${rev>0?((net/rev)*100).toFixed(1):"0"}% | ${op.length} transacciones operativas`);
+  const transfIA=transferenciasNetas();
+  if(Math.abs(transfIA)>1000)L.push(`ATENCIÓN: ${fmt(Math.abs(transfIA))} netos se movieron a cuentas que NO están cargadas. Los gastos pagados desde ahí faltan: la utilidad es una cota máxima, no un resultado. Dilo cuando hables de utilidad.`);
 
   // Mes a mes
   const mRows=[];
   for(let m=0;m<12;m++){
-    const mi=op.filter(t=>t.amount>0&&getTxMonth(t)===m).reduce((s,t)=>s+t.amount,0);
-    const me=op.filter(t=>t.amount<0&&getTxMonth(t)===m).reduce((s,t)=>s+Math.abs(t.amount),0);
+    const mi=ingresoTotal(m), me=gastoTotal(m);
     if(mi||me) mRows.push(`${MONTHS[m]}: ing ${fmt(mi)} / gas ${fmt(me)} / neto ${fmt(mi-me)}`);
   }
   if(mRows.length){L.push(``);L.push(`== MES A MES ==`);L.push(mRows.join(" | "));}
@@ -1635,17 +1763,16 @@ function buildAiContext(){
   // Proyectos con ingresos mensuales
   L.push(``);L.push(`== INGRESOS POR PROYECTO ==`);
   activeProjects().forEach(p=>{
-    const pr=op.filter(t=>t.amount>0&&p.codes.includes(t.coaCode));
-    const tot=pr.reduce((s,t)=>s+t.amount,0);
+    const deMes=m=>ingresoDeProyecto(p,m);
+    const tot=deMes();
     const cnt=op.filter(t=>p.codes.includes(t.coaCode)).length;
     const porMes=[];
-    for(let m=0;m<12;m++){const v=pr.filter(t=>getTxMonth(t)===m).reduce((s,t)=>s+t.amount,0);if(v>0)porMes.push(`${MONTHS[m]} ${fmt(v)}`);}
+    for(let m=0;m<12;m++){const v=deMes(m);if(v>0)porMes.push(`${MONTHS[m]} ${fmt(v)}`);}
     L.push(`${p.name}: ${fmt(tot)} (${cnt} txns)${porMes.length?" -> "+porMes.join(", "):" -> sin ingresos"}`);
   });
 
   // Gastos por categoría
-  const byCat={};
-  op.filter(t=>t.amount<0).forEach(t=>{const k=t.coaCode||"5900";byCat[k]=(byCat[k]||0)+Math.abs(t.amount)});
+  const byCat=gastoPorCuenta();
   const cats=Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,10);
   if(cats.length){L.push(``);L.push(`== TOP GASTOS POR CATEGORÍA ==`);
     cats.forEach(([c,v])=>L.push(`${catName(c)}: ${fmt(v)} (${exp>0?((v/exp)*100).toFixed(1):0}% del gasto)`));}
@@ -1660,13 +1787,7 @@ function buildAiContext(){
   }
 
   // Trimestres e impuestos
-  const qs=QUARTERS.map(q=>{
-    const inc=S.txns.filter(t=>t.amount>0&&q.months.includes(getTxMonth(t))).reduce((s,t)=>s+t.amount,0);
-    const ex=S.txns.filter(t=>t.amount<0&&q.months.includes(getTxMonth(t))).reduce((s,t)=>s+Math.abs(t.amount),0);
-    const n=inc-ex, se=n>0?n*.9235*.153:0, it=n>0?(n-se/2)*.10:0;
-    const due=q.label==="Q1"?`${S.year}-04-15`:q.label==="Q2"?`${S.year}-06-15`:q.label==="Q3"?`${S.year}-09-15`:`${S.year+1}-01-15`;
-    return{q:q.label,n,tot:se+it,due};
-  });
+  const qs=taxQuarters().map(q=>({q:q.q,n:q.net,tot:q.tot,due:q.due}));
   if((S.settings.taxProfile||"fl-llc")==="fl-llc"){
   L.push(``);L.push(`== IMPUESTOS ESTIMADOS (Form 1040-ES) ==`);
   qs.forEach(q=>L.push(`${q.q}: neto ${fmt(q.n)} -> pago estimado ${fmt(q.tot)} (vence ${q.due})`));
@@ -1678,7 +1799,7 @@ function buildAiContext(){
     L.push(``);L.push(`== IVU PUERTO RICO ==`);
     L.push(`Tasas: ${r.estatal}% estatal + ${r.municipal}% municipal = ${r.estatal+r.municipal}% general. ${r.especial}% especial para servicios B2B (SIN el municipal).`);
     L.push(`Ventas gravables ${S.year}: ${fmt(an.baseGravable)} | exentas: ${fmt(an.exento)}`);
-    L.push(`IVU por remitir ${S.year}: estatal ${fmt(an.estatal)} + municipal ${fmt(an.municipal)} + 4% B2B ${fmt(an.especial)} = ${fmt(an.total)}`);
+    L.push(`IVU devengado ${S.year}: estatal ${fmt(an.estatal)} + municipal ${fmt(an.municipal)} + 4% B2B ${fmt(an.especial)} = ${fmt(an.total)}`);
     if(an.sin_clasificar>0)L.push(`ATENCIÓN: ${fmt(an.sin_clasificar)} en ventas cuyas cuentas no tienen tratamiento de IVU asignado — no están en el cálculo.`);
     if(an.revisar>0)L.push(`ATENCIÓN: ${fmt(an.revisar)} en cuentas marcadas "por confirmar" (seminarios). Su tratamiento no está confirmado con el CPA.`);
     L.push(`Obligación: Planilla Mensual SC 2915 por SURI, vence el día 20 del mes siguiente. Se reportan ventas gravables Y exentas.`);
@@ -1692,11 +1813,11 @@ function buildAiContext(){
   if(modoFacturacion()==="factura"){
     const fs=facturasDelAnio().filter(f=>!["borrador","anulada"].includes(estadoFactura(f)));
     const iv=ivuDevengado();
-    const porCobrar=fs.reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0);
+    const porCobrar=cuentasPorCobrarAuto(), ivP=ivuPorRemitirAuto();
     L.push(`== FACTURACIÓN (esta empresa trabaja en BASE DE FACTURA) ==`);
     L.push(`- ${fs.length} facturas emitidas en ${S.year} · ${(S.customers||[]).length} clientes · ${(S.products||[]).length} productos`);
     L.push(`- Facturado: ${fmt(fs.reduce((s,f)=>s+calcFactura(f).total,0))} · pendiente de cobro: ${fmt(porCobrar)}`);
-    L.push(`- IVU devengado ${S.year}: estatal ${fmt(iv.estatal)} (cta 2100) + municipal ${fmt(iv.municipal)} (cta 2110)${iv.especial?` + especial 4% ${fmt(iv.especial)} (cta 2120)`:""} = ${fmt(iv.total)}. Remitido a Hacienda: ${fmt(ivuRemitido())}.`);
+    L.push(`- IVU devengado ${S.year}: estatal ${fmt(iv.estatal)} (cta 2100) + municipal ${fmt(iv.municipal)} (cta 2110)${iv.especial?` + especial 4% ${fmt(iv.especial)} (cta 2120)`:""} = ${fmt(iv.total)}. Remitido a Hacienda: ${fmt(ivuRemitido())}. Pendiente acumulado al cierre de ${S.year}: ${fmt(ivP.pendiente)}${ivP.arrastre?` (incluye ${fmt(ivP.arrastre)} de años anteriores)`:""}.`);
     L.push(`- Base gravable ${fmt(iv.baseGravable)} · ventas exentas ${fmt(iv.exento)}`);
     const top=fs.map(f=>({c:nombreCliente(f.clienteId),v:calcFactura(f).total})).reduce((m,x)=>{m[x.c]=(m[x.c]||0)+x.v;return m},{});
     const t5=Object.entries(top).sort((a,b)=>b[1]-a[1]).slice(0,5);
@@ -1741,7 +1862,7 @@ function renderSettings(){
     <button class="btn btn-ghost btn-sm" onclick="checkForUpdate(false)">Comprobar si hay versión nueva</button>
   </div>
   <div class="card"><div class="section-title">📅 Años Fiscales</div><div style="display:flex;gap:10px;align-items:center;margin-bottom:14px"><input id="new-year" type="number" placeholder="2026" style="width:120px" min="2020" max="2099"><button class="btn btn-primary btn-sm" onclick="addYear()">+ Agregar</button></div><div style="display:flex;gap:8px;flex-wrap:wrap">${S.years.map(y=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.3);border-radius:8px;padding:6px 12px"><span style="font-family:var(--serif);font-size:15px;color:#3b82f6;font-weight:600">${y}</span><button onclick="removeYear(${y})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:11px">🗑</button></div>`).join("")}</div></div>
-  <div class="card" style="border-color:rgba(16,185,129,.3)"><div class="section-title">💾 Exportar / Importar</div><div style="background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.2);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:11px;color:#6ee7b7;line-height:1.7">⚠️ Exporta antes de actualizar en Netlify. El backup incluye TODOS los años.</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="exportAllData()">⬇️ Exportar JSON (todos los años)</button><button class="btn btn-ghost btn-sm" onclick="exportTxns()">⬇️ CSV ${S.year}</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-json')">⬆️ Importar JSON</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-csv')">⬆️ Importar CSV bancario</button><button class="btn btn-ghost btn-sm" onclick="showModal('recat');setTimeout(showRecat,30)">🔁 Recategorizar ${S.year}</button></div></div>
+  <div class="card" style="border-color:rgba(16,185,129,.3)"><div class="section-title">💾 Exportar / Importar</div><div style="background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.2);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:11px;color:#6ee7b7;line-height:1.7">⚠️ Exporta antes de subir una versión nueva a GitHub. El backup incluye TODOS los años.</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="exportAllData()">⬇️ Exportar JSON (todos los años)</button><button class="btn btn-ghost btn-sm" onclick="exportTxns()">⬇️ CSV ${S.year}</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-json')">⬆️ Importar JSON</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-csv')">⬆️ Importar CSV bancario</button><button class="btn btn-ghost btn-sm" onclick="showModal('recat');setTimeout(showRecat,30)">🔁 Recategorizar ${S.year}</button></div></div>
 <div class="card" style="margin-bottom:14px"><div class="section-title">☁️ Sesión y Sincronización</div>${USER?`<div style="font-size:12px;margin-bottom:4px">Conectado como <strong>${escHtml(USER.email||"")}</strong></div><div style="font-size:11px;color:#10b981;margin-bottom:12px">✅ Sincronizando con la nube — tus datos están en todos tus dispositivos</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="showModal('migrate')">☁️ Subir datos locales a la nube</button><button class="btn btn-ghost btn-sm" onclick="authLogout()">🚪 Cerrar sesión</button></div>`:`<div style="font-size:12px;color:#f59e0b;margin-bottom:6px">${OFFLINE?"📴 Modo local (sin conexión)":"⚠️ Sin configurar Supabase"}</div><div style="font-size:11px;color:var(--muted);line-height:1.6">Los datos se guardan solo en este navegador y <strong>no</strong> se sincronizan con el móvil. ${OFFLINE?'<a href="#" onclick="location.reload();return false" style="color:#3b82f6">Reconectar</a>':""}</div>`}</div>
   <div class="card" style="border-color:rgba(239,68,68,.3)"><div class="section-title" style="color:#ef4444">⚠️ Zona de Peligro</div><button class="btn btn-danger btn-sm" onclick="clearYearData()">🗑 Borrar datos de ${S.year}</button></div></div>`;
 }
@@ -1957,7 +2078,7 @@ function planRecat(soloSinCat){
   const cambios=[];
   const copia=S.txns.map(t=>({...t}));
   copia.forEach(t=>{
-    if(t.isManual)return;
+    if(categoriaProtegida(t))return;
     if(soloSinCat&&!GEN.includes(t.coaCode||""))return;
     const esX=esTransferencia(t.description);
     const nuevoKind=esX?"transfer":(t.kind==="transfer"&&!esX?"":t.kind);
@@ -2049,7 +2170,17 @@ function proximoNumero(){
   return `${pre}-${String(n).padStart(5,"0")}`;
 }
 function hayFacturasImportadas(){return (S.invoices||[]).some(f=>f.origen==="zoho")}
-function facturasDelAnio(){return (S.invoices||[]).filter(f=>String(f.fecha||"").startsWith(String(S.year)))}
+function facturasDelAnio(anio){return (S.invoices||[]).filter(f=>String(f.fecha||"").startsWith(String(anio||S.year)))}
+// Balance de una factura a una fecha: los cobros posteriores al corte todavía no cuentan
+function balanceFacturaAl(f,corte){
+  const post=(f.cobros||[]).filter(c=>fechaCobro(f,c)>corte).reduce((s,c)=>s+(Number(c.monto)||0),0);
+  return Math.round((balanceFactura(f)+post)*100)/100;
+}
+// Lo que hoy se debe de facturas de años anteriores al que está en pantalla
+function arrastreCobrar(){
+  return Math.round((S.invoices||[]).filter(f=>String(f.fecha||"")&&String(f.fecha)<`${S.year}-01-01`&&!["borrador","anulada"].includes(estadoFactura(f)))
+    .reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0)*100)/100;
+}
 function balanceFactura(f){const t=calcFactura(f);return Math.round((t.total-(Number(f.cobrado)||0))*100)/100}
 function estadoFactura(f){
   if(f.estado==="borrador"||f.estado==="anulada")return f.estado;
@@ -2062,9 +2193,9 @@ function estadoFactura(f){
 const EST_COLOR={borrador:"#6b7280",emitida:"#3b82f6",parcial:"#f59e0b",pagada:"#10b981",vencida:"#ef4444",anulada:"#6b7280"};
 
 // ── IVU devengado: sale de las facturas, no del banco ──
-function ivuDevengado(mes){
+function ivuDevengado(mes,anio){
   const acc={general:0,b2b:0,exento:0,estatal:0,municipal:0,especial:0,total:0,facturas:0};
-  facturasDelAnio().forEach(f=>{
+  facturasDelAnio(anio).forEach(f=>{
     if(["borrador","anulada"].includes(estadoFactura(f)))return;
     if(mes!==undefined&&(+String(f.fecha).slice(5,7)-1)!==mes)return;
     acc.facturas++;
@@ -2237,7 +2368,8 @@ function renderInvoices(){
   const fs=facturasDelAnio().sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha)));
   const vivas=fs.filter(f=>!["borrador","anulada"].includes(estadoFactura(f)));
   const facturado=vivas.reduce((s,f)=>s+calcFactura(f).total,0);
-  const porCobrar=vivas.reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0);
+  const arrCob=arrastreCobrar();
+  const porCobrar=vivas.reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0)+arrCob;
   const iv=ivuDevengado();
   const vencidas=vivas.filter(f=>estadoFactura(f)==="vencida");
   const filas=fs.map(f=>{
@@ -2260,7 +2392,7 @@ function renderInvoices(){
   </div>
   <div class="grid" style="margin-bottom:16px">
     <div class="card kpi"><div class="kpi-label">Facturado</div><div class="kpi-val" style="color:#10b981">${fmt(facturado)}</div><div class="kpi-sub">${vivas.length} facturas emitidas</div></div>
-    <div class="card kpi"><div class="kpi-label">Por cobrar</div><div class="kpi-val" style="color:${porCobrar>0.005?"var(--gold)":"var(--muted)"}">${fmt(porCobrar)}</div><div class="kpi-sub">${vencidas.length?`${vencidas.length} vencida${vencidas.length>1?"s":""}`:"nada vencido"}</div></div>
+    <div class="card kpi"><div class="kpi-label">Por cobrar</div><div class="kpi-val" style="color:${porCobrar>0.005?"var(--gold)":"var(--muted)"}">${fmt(porCobrar)}</div><div class="kpi-sub">${vencidas.length?`${vencidas.length} vencida${vencidas.length>1?"s":""}`:(arrCob>0.005?"":"nada vencido")}${arrCob>0.005?`${vencidas.length?" · ":""}incluye ${fmt(arrCob)} de años anteriores`:""}</div></div>
     <div class="card kpi"><div class="kpi-label">IVU devengado</div><div class="kpi-val" style="color:var(--red)">${fmt(iv.total)}</div><div class="kpi-sub">sobre ${fmt(iv.baseGravable)} gravable</div></div>
     <div class="card kpi"><div class="kpi-label">Ventas exentas</div><div class="kpi-val">${fmt(iv.exento)}</div><div class="kpi-sub">seminarios y revendedores</div></div>
   </div>
@@ -2502,9 +2634,8 @@ function comisionSugerida(metodo,monto){
   return Math.round((monto*m.comision+m.fija)*100)/100;
 }
 function cobrosDe(f){return (f.cobros||[])}
-function totalComisiones(anio){
-  return (S.invoices||[]).filter(f=>!["borrador","anulada"].includes(estadoFactura(f)))
-    .flatMap(cobrosDe).filter(c=>String(c.fecha||"").startsWith(String(anio||S.year)))
+function totalComisiones(anio,mes){
+  return todosLosCobros(anio).filter(c=>mes===undefined||(+String(c.fecha).slice(5,7)-1)===mes)
     .reduce((s,c)=>s+(Number(c.comision)||0),0);
 }
 function registrarCobro(id){
@@ -2566,10 +2697,17 @@ async function guardarCobro(id){
 
 // ══ LIQUIDACIÓN DE IVU: devengado vs remitido, por cuenta ══
 const CTA_IVU_ESTATAL="2100", CTA_IVU_MUNICIPAL="2110", CTA_IVU_ESPECIAL="2120";
-function ivuRemitido(mes){
+function txnsDe(anio){return (!anio||Number(anio)===Number(S.year))?S.txns:(S.allTxns[anio]||[])}
+// IVU sin remitir de años anteriores. Solo cuenta años con banco cargado: sin él no se
+// puede saber qué se pagó, y se inventaría una deuda.
+function ivuArrastre(){
+  return Math.round((S.years||[]).filter(y=>Number(y)<Number(S.year)&&(S.allTxns[y]||[]).length)
+    .reduce((s,y)=>s+ivuDevengado(undefined,y).total-ivuRemitido(undefined,y),0)*100)/100;
+}
+function ivuRemitido(mes,anio){
   // Pagos a Hacienda registrados contra las cuentas de pasivo de IVU
   const ctas=[CTA_IVU_ESTATAL,CTA_IVU_MUNICIPAL,CTA_IVU_ESPECIAL];
-  return S.txns.filter(t=>t.kind!=="transfer"&&ctas.includes(t.coaCode)&&t.amount<0
+  return txnsDe(anio).filter(t=>t.kind!=="transfer"&&ctas.includes(t.coaCode)&&t.amount<0
       &&(mes===undefined||(+String(t.date).slice(5,7)-1)===mes))
     .reduce((s,t)=>s+Math.abs(t.amount),0);
 }
@@ -2600,7 +2738,8 @@ function renderIvuFacturado(){
       <td><span class="tag ${vencido?"tag-red":"tag-gold"}" style="font-size:9.5px;white-space:nowrap">${vence}${vencido?" ⚠":""}</span></td>
     </tr>`);
   }
-  const pendAn=Math.round((an.total-remAn)*100)/100;
+  const arr=ivuArrastre();
+  const pendAn=Math.round((an.total-remAn+arr)*100)/100;
   const com=totalComisiones();
   return`<div style="max-width:1080px">
   <div style="font-size:15px;font-weight:600;margin-bottom:5px">IVU · ${S.year}</div>
@@ -2610,7 +2749,7 @@ function renderIvuFacturado(){
     <div class="card kpi"><div class="kpi-label">Ventas gravables</div><div class="kpi-val" style="color:#10b981">${fmt(an.baseGravable)}</div><div class="kpi-sub">${fmt(an.exento)} exentas aparte</div></div>
     <div class="card kpi"><div class="kpi-label">IVU Estatal ${r.estatal}%</div><div class="kpi-val" style="color:var(--red)">${fmt(an.estatal)}</div><div class="kpi-sub">cuenta ${CTA_IVU_ESTATAL}</div></div>
     <div class="card kpi"><div class="kpi-label">IVU Municipal ${r.municipal}%</div><div class="kpi-val" style="color:var(--red)">${fmt(an.municipal)}</div><div class="kpi-sub">cuenta ${CTA_IVU_MUNICIPAL}</div></div>
-    <div class="card kpi"><div class="kpi-label">Pendiente de remitir</div><div class="kpi-val" style="color:${pendAn>0.005?"var(--red)":"#10b981"}">${fmt(pendAn)}</div><div class="kpi-sub">${fmt(an.total)} devengado − ${fmt(remAn)} remitido</div></div>
+    <div class="card kpi"><div class="kpi-label">Pendiente de remitir</div><div class="kpi-val" style="color:${pendAn>0.005?"var(--red)":"#10b981"}">${fmt(pendAn)}</div><div class="kpi-sub">${fmt(an.total)} devengado − ${fmt(remAn)} remitido${Math.abs(arr)>0.005?` + ${fmt(arr)} de años anteriores`:""}</div></div>
   </div>
 
   ${an.especial?`<div class="card card-sm" style="margin-bottom:14px"><div style="font-size:12px">IVU Especial 4% B2B: <strong>${fmt(an.especial)}</strong> sobre ${fmt(an.b2b)} — cuenta ${CTA_IVU_ESPECIAL}. <span style="color:var(--muted)">El 4% no lleva municipal.</span></div></div>`:""}
@@ -2630,7 +2769,7 @@ function renderIvuFacturado(){
     </div>
   </div>
 
-  ${com?`<div class="card" style="margin-top:12px"><div style="font-size:12px">Comisiones de procesamiento cobradas en ${S.year}: <strong>${fmt(com)}</strong> <span style="color:var(--muted)">— gasto deducible que sale de los cobros, no del IVU</span></div></div>`:""}
+  ${com?`<div class="card" style="margin-top:12px"><div style="font-size:12px">Comisiones de procesamiento cobradas en ${S.year}: <strong>${fmt(com)}</strong> <span style="color:var(--muted)">— incluidas como gasto en el P&L (cuenta ${cuentaComisiones()}); salen de los cobros, no del IVU</span></div></div>`:""}
   </div>`;
 }
 
@@ -2953,6 +3092,14 @@ function ingresoPorCuenta(mes){
   }
   return map;
 }
+function ingresoDeProyecto(p,mes){
+  const fs=facturasDelAnio().filter(f=>!["borrador","anulada"].includes(estadoFactura(f)));
+  if(modoFacturacion()==="factura"&&fs.some(f=>f.proyectoId))
+    return fs.filter(f=>f.proyectoId===p.id&&(mes===undefined||(+String(f.fecha).slice(5,7)-1)===mes))
+      .reduce((s,f)=>s+(f.lineas||[]).reduce((a,l)=>a+(Number(l.cant)||0)*(Number(l.precio)||0),0),0);
+  const m=ingresoPorCuenta(mes);
+  return p.codes.reduce((s,c)=>s+(m[c]||0),0);
+}
 function ingresoTotal(mes){return Object.values(ingresoPorCuenta(mes)).reduce((s,v)=>s+v,0)}
 function ingresoDeCuenta(code){return ingresoPorCuenta()[code]||0}
 function gastoPorCuenta(mes){
@@ -2972,8 +3119,15 @@ function gastoPorCuenta(mes){
         map[l.coaCode]=(map[l.coaCode]||0)-((Number(l.cant)||0)*(Number(l.precio)||0));
       });
     });
+    const com=totalComisiones(S.year,mes);
+    if(com){const c=cuentaComisiones();map[c]=(map[c]||0)+com}
   }
   return map;
+}
+// Las pasarelas depositan el neto: la comisión nunca aparece como salida en el banco.
+// Se reconoce como gasto en la fecha del cobro.
+function cuentaComisiones(){
+  return ["5130","5240","5900"].find(c=>(S.coa.find(x=>x.code===c)||{}).type==="expense")||"5900";
 }
 function gastoTotal(mes){return Object.values(gastoPorCuenta(mes)).reduce((s,v)=>s+v,0)}
 function etiquetaOrigen(){
@@ -3034,6 +3188,8 @@ function gastosOperativos(mes){
   const g=gastoPorCuenta(mes);
   return Object.entries(g).filter(([c])=>!esCogs(c)).reduce((s,[,v])=>s+v,0);
 }
+// LA utilidad. Todas las pantallas, el asistente IA y las exportaciones salen de aquí.
+function utilidadNeta(mes){return ingresoTotal(mes)-gastoTotal(mes)}
 function utilidadBruta(mes){return ingresoTotal(mes)-costoVentas(mes)}
 function margenBruto(mes){const i=ingresoTotal(mes);return i>0?(utilidadBruta(mes)/i*100):0}
 
@@ -3054,11 +3210,13 @@ function clasificaNoCobro(t){
   for(const r of NO_ES_COBRO)if(r.re.test(s))return r;
   return null;
 }
-function todosLosCobros(){
-  const out=[];
-  facturasDelAnio().forEach(f=>{
-    if(estadoFactura(f)==="anulada")return;
-    (f.cobros||[]).forEach(c=>out.push({...c,factura:f.numero,facturaId:f.id,cliente:nombreCliente(f.clienteId)}));
+function fechaCobro(f,c){return String(c.fecha||f.fecha||"")}
+// Cobros RECIBIDOS en el año, aunque la factura sea de un año anterior
+function todosLosCobros(anio){
+  const y=String(anio||S.year),out=[];
+  (S.invoices||[]).forEach(f=>{
+    if(["borrador","anulada"].includes(estadoFactura(f)))return;
+    (f.cobros||[]).forEach(c=>{if(fechaCobro(f,c).startsWith(y))out.push({...c,fecha:fechaCobro(f,c),factura:f.numero,facturaId:f.id,cliente:nombreCliente(f.clienteId)})});
   });
   return out.sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha)));
 }
@@ -3091,7 +3249,8 @@ function renderCobros(){
   const brecha=Math.round((esperadoBanco-realBanco)*100)/100;
   const fs=facturasDelAnio().filter(f=>!["borrador","anulada"].includes(estadoFactura(f)));
   const facturado=fs.reduce((s,f)=>s+calcFactura(f).total,0);
-  const porCobrar=fs.reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0);
+  const arrCob=arrastreCobrar();
+  const porCobrar=fs.reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0)+arrCob;
   const sinDetalle=fs.filter(f=>(Number(f.cobrado)||0)>0.005&&!(f.cobros||[]).length).length;
 
   const filasM=Object.entries(porM).sort((a,b)=>b[1].monto-a[1].monto).map(([k,m])=>{
@@ -3124,8 +3283,8 @@ function renderCobros(){
   <div class="grid" style="margin-bottom:16px">
     <div class="card kpi"><div class="kpi-label">Facturado</div><div class="kpi-val">${fmt(facturado)}</div><div class="kpi-sub">${fs.length} facturas</div></div>
     <div class="card kpi"><div class="kpi-label">Cobrado</div><div class="kpi-val" style="color:#10b981">${fmt(total)}</div><div class="kpi-sub">${cobros.length} cobros registrados</div></div>
-    <div class="card kpi"><div class="kpi-label">Comisiones</div><div class="kpi-val" style="color:var(--red)">${fmt(comis)}</div><div class="kpi-sub">gasto deducible</div></div>
-    <div class="card kpi"><div class="kpi-label">Por cobrar</div><div class="kpi-val" style="color:${porCobrar>0.005?"var(--gold)":"var(--muted)"}">${fmt(porCobrar)}</div><div class="kpi-sub">balance de facturas</div></div>
+    <div class="card kpi"><div class="kpi-label">Comisiones</div><div class="kpi-val" style="color:var(--red)">${fmt(comis)}</div><div class="kpi-sub">gasto en el P&L · cuenta ${cuentaComisiones()}</div></div>
+    <div class="card kpi"><div class="kpi-label">Por cobrar</div><div class="kpi-val" style="color:${porCobrar>0.005?"var(--gold)":"var(--muted)"}">${fmt(porCobrar)}</div><div class="kpi-sub">${arrCob>0.005?`incluye ${fmt(arrCob)} de años anteriores`:"balance de facturas"}</div></div>
   </div>
 
   ${sinDetalle?`<div class="card" style="margin-bottom:14px;border-color:rgba(245,158,11,.35)">
@@ -3343,7 +3502,10 @@ function cuadreResultadoCaja(){
   const transf=transferenciasNetas();
   const pasivoOut=salidasPasivo();
   const pasivoIn=entradasPasivo();
-  const facturado=ingresoTotal();
+  const devFac=modoFacturacion()==="factura";
+  const rev=new Set(S.coa.filter(c=>c.type==="revenue").map(c=>c.code));
+  const sinFactura=devFac?S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&rev.has(t.coaCode)&&esIngresoSinFactura(t.description)).reduce((s,t)=>s+t.amount,0):0;
+  const facturado=ingresoTotal()-sinFactura;      // sin cashback ni intereses: esos ya están en caja
   const cobrado=cobrosDelAnio();
   // Solo en base de acumulación hay ingreso reconocido que todavía no entró al banco.
   // En base de efectivo la utilidad YA es caja: restar lo no cobrado lo descuadraría.
@@ -3381,7 +3543,7 @@ function renderCuadre(){
   <div class="card" style="margin-bottom:16px">
     <table style="font-size:13px;width:100%">
       ${fila("Utilidad neta según el Estado de Resultados",q.utilidad,"",1)}
-      ${q.devengado?fila("− Facturado que todavía no se ha cobrado",-q.noCobrado,`Facturado ${fmt(q.facturado)} · cobrado ${fmt(q.cobrado)}`):""}
+      ${q.devengado?fila("± Diferencia entre lo vendido y lo cobrado",-q.noCobrado,`Vendido sin IVU ${fmt(q.facturado)} · cobrado con IVU ${fmt(q.cobrado)}. El IVU cobrado entra a caja aunque no sea ingreso.`):""}
       ${fila("− Salidas que no son gasto",-q.pasivoOut,perfilPR()?"Pago del préstamo, remisión de IVU, retiros":"Pago del préstamo, retiros del dueño")}
       ${fila("+ Entradas que no son ingreso",q.pasivoIn,"Préstamos recibidos")}
       ${fila("+ Transferencias netas a otras cuentas",q.transf,"Dinero movido a cuentas que no están cargadas en la app")}
@@ -3514,19 +3676,23 @@ function renderNaturalezaGasto(){
 // ═══ PARTIDAS DEL BALANCE QUE SE CALCULAN SOLAS ═══
 // En base de factura hay cifras que ya no hay que teclear: lo que te deben,
 // lo que le debes a Hacienda, y el efectivo cobrado que no ha llegado al banco.
+function facturasPorCobrarAlCierre(){
+  const corte=`${S.year}-12-31`;
+  return (S.invoices||[]).filter(f=>String(f.fecha||"")&&String(f.fecha)<=corte&&!["borrador","anulada"].includes(estadoFactura(f)))
+    .map(f=>({f,b:balanceFacturaAl(f,corte)})).filter(x=>x.b>0.005);
+}
 function cuentasPorCobrarAuto(){
-  return Math.round(facturasDelAnio()
-    .filter(f=>!["borrador","anulada"].includes(estadoFactura(f)))
-    .reduce((s,f)=>s+Math.max(0,balanceFactura(f)),0)*100)/100;
+  return Math.round(facturasPorCobrarAlCierre().reduce((s,x)=>s+x.b,0)*100)/100;
 }
 function ivuPorRemitirAuto(){
-  const d=ivuDevengado(), r=ivuRemitido();
-  const pend=Math.round((d.total-r)*100)/100;
-  return {estatal:d.estatal,municipal:d.municipal,especial:d.especial,devengado:d.total,remitido:r,pendiente:pend};
+  const d=ivuDevengado(), r=ivuRemitido(), arrastre=ivuArrastre();
+  const pend=Math.round((d.total-r+arrastre)*100)/100;
+  return {estatal:d.estatal,municipal:d.municipal,especial:d.especial,devengado:d.total,remitido:r,arrastre,pendiente:pend};
 }
 function efectivoEnCajaAuto(){
-  // Cobros en efectivo cuyo destino NO fue una cuenta bancaria
-  return Math.round(todosLosCobros()
+  // Cobros en efectivo, hasta el cierre del año, cuyo destino NO fue una cuenta bancaria
+  const anios=[...new Set((S.invoices||[]).flatMap(f=>(f.cobros||[]).map(c=>fechaCobro(f,c).slice(0,4))))].filter(y=>y&&Number(y)<=Number(S.year));
+  return Math.round(anios.flatMap(y=>todosLosCobros(y))
     .filter(c=>c.metodo==="efectivo"&&/cash|caja/i.test(c.deposito||""))
     .reduce((s,c)=>s+(Number(c.monto)||0),0)*100)/100;
 }
@@ -3552,13 +3718,14 @@ function partidasAutoBalance(){
   if(modoFacturacion()!=="factura")return out;
   const pc=cuentasPorCobrarAuto();
   if(Math.abs(pc)>0.005)out.activos.push({id:"auto_ar",name:`${CTA_POR_COBRAR} Cuentas por Cobrar`,amount:pc,
-    note:`Balance pendiente de ${facturasDelAnio().filter(f=>balanceFactura(f)>0.005&&!["borrador","anulada"].includes(estadoFactura(f))).length} facturas emitidas`,auto:1});
+    note:(()=>{const p=facturasPorCobrarAlCierre(),v=p.filter(x=>!String(x.f.fecha).startsWith(String(S.year)));
+      return `Balance pendiente de ${p.length} facturas emitidas${v.length?` · ${fmt(v.reduce((s,x)=>s+x.b,0))} viene de años anteriores`:""}`})(),auto:1});
   const caja=efectivoEnCajaAuto();
   if(Math.abs(caja)>0.005)out.activos.push({id:"auto_caja",name:"Efectivo en caja",amount:caja,
     note:"Cobros en efectivo que no se depositaron en el banco",auto:1});
   const iv=ivuPorRemitirAuto();
   if(Math.abs(iv.pendiente)>0.005)out.pasivos.push({id:"auto_ivu",name:"IVU por Remitir a Hacienda",amount:iv.pendiente,
-    note:`Devengado ${fmt(iv.devengado)} − remitido ${fmt(iv.remitido)} · estatal ${fmt(iv.estatal)} + municipal ${fmt(iv.municipal)}`,auto:1});
+    note:`Devengado ${fmt(iv.devengado)} − remitido ${fmt(iv.remitido)} · estatal ${fmt(iv.estatal)} + municipal ${fmt(iv.municipal)}${Math.abs(iv.arrastre)>0.005?` · ${fmt(iv.arrastre)} viene de años anteriores`:""}`,auto:1});
   S.coa.filter(c=>c.type==="asset"&&c.group!=="header"&&c.group!=="bank"&&c.code!==CTA_POR_COBRAR).forEach(c=>{
     const mov=-saldoCuentaAuto(c.code);
     const ini=saldoInicialDe(c.code);
@@ -4012,10 +4179,16 @@ async function importarMercuryFacturas(){
 }
 // ═══ Alertas fiscales, export CPA e informe mensual ═══
 function taxQuarters(){
+  // Mismas cifras del P&L (sin transferencias). El pago se calcula sobre la utilidad
+  // ACUMULADA menos lo ya estimado: un trimestre con pérdida reduce los siguientes.
+  let acum=0,sePrev=0,itPrev=0;
   return QUARTERS.map(q=>{
-    const inc=S.txns.filter(t=>t.amount>0&&q.months.includes(getTxMonth(t))).reduce((s,t)=>s+t.amount,0);
-    const ex=S.txns.filter(t=>t.amount<0&&q.months.includes(getTxMonth(t))).reduce((s,t)=>s+Math.abs(t.amount),0);
-    const n=inc-ex, se=n>0?n*.9235*.153:0, it=n>0?(n-se/2)*.10:0;
+    const inc=q.months.reduce((s,m)=>s+ingresoTotal(m),0);
+    const ex=q.months.reduce((s,m)=>s+gastoTotal(m),0);
+    const n=inc-ex;acum+=n;
+    const seA=acum>0?acum*.9235*.153:0, itA=acum>0?(acum-seA/2)*.10:0;
+    const se=Math.max(0,seA-sePrev), it=Math.max(0,itA-itPrev);
+    sePrev+=se;itPrev+=it;
     const due=q.label==="Q1"?`${S.year}-04-15`:q.label==="Q2"?`${S.year}-06-15`:q.label==="Q3"?`${S.year}-09-15`:`${S.year+1}-01-15`;
     return{q:q.label,inc,exp:ex,net:n,se,it,tot:se+it,due};
   });
@@ -4024,7 +4197,7 @@ function fiscalDeadlines(){
   if((S.settings.taxProfile||"fl-llc")==="pr-ivu"){
     const out=[];
     for(let m=0;m<12;m++){
-      const d=ivuMensual(m);
+      const d=modoFacturacion()==="factura"?ivuDevengado(m):ivuMensual(m);
       if(d.total<=0)continue;
       out.push({fecha:ivuVencimiento(S.year,m),evento:`Planilla Mensual de IVU (SC 2915) · ${MONTHS[m]}`,monto:d.total});
     }
@@ -4060,12 +4233,16 @@ function taxAlertBanner(){
 }
 async function dismissAlert(){S.alertDismissed=new Date().toISOString().slice(0,10);await dbSet("alertDismissed",S.alertDismissed);renderContent();}
 
+function balancePartidas(){
+  const entries=S.balanceEntries.filter(e=>e.year===S.year),auto=partidasAutoBalance();
+  const A=[...S.bankAccounts.filter(a=>a.type!=="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)})),
+    ...auto.activos,...entries.filter(e=>e.type==="asset")];
+  const L=[...S.bankAccounts.filter(a=>a.type==="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)})).filter(e=>Math.abs(e.amount)>0.005),
+    ...auto.pasivos,...entries.filter(e=>e.type==="liability")];
+  return {A,L};
+}
 function exportBalanceCsv(){
-  const entries=S.balanceEntries.filter(e=>e.year===S.year);
-  const bankAssets=S.bankAccounts.filter(a=>a.type!=="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)}));
-  const bankLiabs=S.bankAccounts.filter(a=>a.type==="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)})).filter(e=>Math.abs(e.amount)>0.005);
-  const A=[...bankAssets,...entries.filter(e=>e.type==="asset")];
-  const L=[...bankLiabs,...entries.filter(e=>e.type==="liability")];
+  const {A,L}=balancePartidas();
   const tA=A.reduce((s,e)=>s+e.amount,0),tL=L.reduce((s,e)=>s+e.amount,0);
   let csv=`BALANCE GENERAL\n${S.settings.companyName}\nAño ${S.year}\n\nSección,Concepto,Monto\n`;
   A.forEach(e=>csv+=`Activo,"${(e.name||"").replace(/"/g,'""')}",${e.amount.toFixed(2)}\n`);
@@ -4082,15 +4259,11 @@ function printCpaPacket(){
   const ing=ingresoPorCuenta(),gas=gastoPorCuenta();
   const sum=code=>(ing[code]||0)+(gas[code]||0);
   const tR=ingresoTotal(),tE=gastoTotal(),net=tR-tE;
-  const entries=S.balanceEntries.filter(e=>e.year===S.year);
-  const bankAssets=S.bankAccounts.filter(a=>a.type!=="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)}));
-  const bankLiabs=S.bankAccounts.filter(a=>a.type==="credit").map(a=>({name:a.name,amount:computeAccountBalance(a.id)})).filter(e=>Math.abs(e.amount)>0.005);
-  const A=[...bankAssets,...entries.filter(e=>e.type==="asset")],L=[...bankLiabs,...entries.filter(e=>e.type==="liability")];
+  const {A,L}=balancePartidas();
   const tA=A.reduce((s,e)=>s+e.amount,0),tL=L.reduce((s,e)=>s+e.amount,0);
   const qs=taxQuarters();
   const mes=[];for(let m=0;m<12;m++){
-    const mi=S.txns.filter(t=>t.kind!=="transfer"&&t.amount>0&&getTxMonth(t)===m).reduce((s,t)=>s+t.amount,0);
-    const me=S.txns.filter(t=>t.kind!=="transfer"&&t.amount<0&&getTxMonth(t)===m).reduce((s,t)=>s+Math.abs(t.amount),0);
+    const mi=ingresoTotal(m), me=gastoTotal(m);
     if(mi||me)mes.push({m:MONTHS[m],mi,me});
   }
   const sinCat=S.txns.filter(t=>t.kind!=="transfer"&&!t.coaCode).length;
@@ -4114,7 +4287,7 @@ function printCpaPacket(){
     <button onclick="window.print()" style="margin-left:10px;padding:6px 14px;cursor:pointer">🖨 Imprimir / PDF</button>
   </div>
   <h1>${escHtml(S.settings.companyName)}</h1>
-  <div class="sub">${escHtml(S.settings.entity)} · ${escHtml(S.settings.state)} · Contabilidad base efectivo</div>
+  <div class="sub">${escHtml(S.settings.entity)} · ${escHtml(S.settings.state)} · Contabilidad base ${modoFacturacion()==="factura"?"de acumulación":"efectivo"}</div>
   <div class="sub">Paquete de cierre · Año fiscal ${S.year} · Generado ${new Date().toISOString().slice(0,10)}</div>
 
   <h2>1 · Estado de Resultados</h2>
@@ -4146,7 +4319,7 @@ function printCpaPacket(){
   <div class="note">SE Tax = 15.3% sobre 92.35% de la utilidad neta. Income Tax estimado al 10% tras deducir la mitad del SE Tax. Son estimados internos, no una declaración.</div>`}
 
   <div class="foot">Generado por ContaFlow desde los registros contables de ${escHtml(S.settings.companyName)}.
-  Cifras en base de efectivo y sujetas a revisión profesional. Este documento no constituye asesoría fiscal ni sustituye la revisión de un CPA.</div>
+  Cifras en base de ${modoFacturacion()==="factura"?"acumulación":"efectivo"} y sujetas a revisión profesional. Este documento no constituye asesoría fiscal ni sustituye la revisión de un CPA.</div>
   </body></html>`;
   const w=window.open("","_blank");
   if(!w){toast("⚠️ Permite las ventanas emergentes para generar el paquete");return}
@@ -4437,7 +4610,7 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-09-18.8"; //@build
+const BUILD="2026-12-16.1"; //@build
 
 function pintarVersion(){
   const el=document.querySelector(".logo-ver");
