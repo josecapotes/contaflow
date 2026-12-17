@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.13</title>
+<title>ContaFlow v2.13.1</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -199,7 +199,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.13</div>
+      <div class="logo-ver">v2.13.1</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -416,7 +416,13 @@ function esTransferencia(desc){
   }
   return false;
 }
+// Una regla nunca debe mandar un movimiento a una cuenta que esta empresa no tiene: dejaría de sumarse
 function autoCategory(tx){
+  const c=reglaCategoria(tx);if(!c||S.coa.some(x=>x.code===c&&x.group!=="header"))return c;
+  const alt=c==="5125"?"5120":tx.amount>0?"4090":"5900";
+  return S.coa.some(x=>x.code===alt&&x.group!=="header")?alt:"";
+}
+function reglaCategoria(tx){
   const t=`${tx.description||''} ${tx.counterparty||''}`.toLowerCase();
   const pr=perfilPR();
   // Dinero movido con las cuentas personales de la dueña, entre o salga
@@ -6060,6 +6066,7 @@ function revisionCierre(ym){
   const r=(ok,t,tab)=>R.push({ok,t,tab});
   const P=pruebasLibro();r(P.every(p=>p.ok),P.every(p=>p.ok)?"El libro cuadra con las demás pantallas":"El libro no coincide con alguna pantalla","libros");
   const sc=tx.filter(t=>t.kind!=="transfer"&&!t.coaCode).length;r(!sc,sc?`${sc} transacciones sin categoría`:"Todas las transacciones tienen categoría","txns");
+  const hu=tx.filter(t=>t.kind!=="transfer"&&t.coaCode&&!S.coa.some(c=>c.code===t.coaCode)).length;if(hu)r(false,`${hu} transacciones en una cuenta que no existe: no se suman`,"txns");
   const tr=libroDiario(Y).filter(e=>en(e.fecha)).reduce((a,e)=>a+e.lineas.reduce((b,l)=>b+(l.c==="TRANS"?l.v:0),0),0)/100;   // ya descuenta lo identificado con asientos
   r(Math.abs(tr)<0.01,Math.abs(tr)<0.01?"Transferencias identificadas":`${fmt(Math.abs(tr))} netos en transferencias por identificar`,"transfers");
   if(modoFacturacion()==="factura"){
@@ -6394,9 +6401,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.15"; //@build
+const BUILD="2026-12-16.16"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.13.1","16 dic 2026","Corregido: teléfono e internet no se sumaban si la empresa no tenía esa cuenta. El cierre avisa si algo apunta a una cuenta que no existe."],
   ["2.13","16 dic 2026","Banco directo: una cuenta personal puede servir solo para reconocer transferencias, sin que sus gastos entren en los libros."],
   ["2.12","16 dic 2026","Conexión directa con el banco por SimpleFIN: los movimientos entran solos y Mi día pregunta para qué fue cada transferencia."],
   ["2.11.1","16 dic 2026","Mi día ya no muestra quién debe dinero hasta que actives la opción en Por revisar."],
