@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.12</title>
+<title>ContaFlow v2.13</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -199,7 +199,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.12</div>
+      <div class="logo-ver">v2.13</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -361,6 +361,7 @@ const MERCURY_CAT_MAP={
 };
 // ═══ REGLAS DE CATEGORIZACIÓN POR PERFIL ═══
 const RULES_PR=[
+  {re:/stripe\s*cap/i,code:"2350"},          // Stripe Capital es un préstamo, no una venta
   {re:/advance\s*servicin|advanceservicin/i,code:"2350"},
   {re:/island\s*finance/i,code:"2350"},
   {re:/finance charge|cargo.*financiamiento|intereses?\b/i,code:"5250"},
@@ -381,6 +382,7 @@ const RULES_PR=[
   {re:/lanco|home depot|ferreteria|national lumber/i,code:"5230"},
 ];
 const INCOME_PR=[
+  {re:/stripe\s*cap/i,code:"2350"},
   {re:/advance\s*servicin|advanceservicin|island\s*finance/i,code:"2350"},
   {re:/stripe/i,code:"4020"},
   {re:/paypal/i,code:"4020"},
@@ -5881,7 +5883,7 @@ function renderBanco(){   // Configuración
   if(!BCO){leerBanco().then(b=>{if(b&&S.tab==="settings")renderContent()});return ""}
   const b=BCO,si=(b.cuentas||[]).filter(c=>c.usar);
   return `<div class="card" style="margin-bottom:14px"><div class="section-title">🏦 Banco directo (SimpleFIN)</div>
-  ${b.conectado?`<div style="font-size:12px;line-height:1.8">${si.map(c=>`${escHtml(c.nombre)} <span style="color:#9ca3af">${escHtml(c.banco||"")}</span>`).join("<br>")||'<span style="color:#f59e0b">Falta elegir las cuentas del negocio</span>'}</div>
+  ${b.conectado?`<div style="font-size:12px;line-height:1.8">${si.map(c=>`${escHtml(c.nombre)} <span style="color:#9ca3af">${escHtml(c.banco||"")}</span>`).join("<br>")||'<span style="color:#f59e0b">Falta elegir las cuentas del negocio</span>'}${(b.cuentas||[]).filter(c=>c.ref).map(c=>`<br>${escHtml(c.nombre)} <span style="color:#9ca3af">Personal: solo reconoce transferencias</span>`).join("")}</div>
     <div style="font-size:11.5px;color:${b.aviso?"#f59e0b":"#9ca3af"};margin:8px 0 12px;line-height:1.6">${b.aviso?escHtml(b.aviso)+"<br>":""}Última actualización: ${cuandoBanco(b).replace(/\.$/,"")} · Trae movimientos desde el ${b.desde}.</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="this.disabled=true;actualizarBanco()">Actualizar ahora</button>${b.mio?`<button class="btn btn-ghost btn-sm" onclick="abrirCuentas()">Cambiar cuentas</button>`:""}<button class="btn btn-ghost btn-sm" onclick="desconectarBanco()">Desconectar</button></div>`
   :`<div style="font-size:11.5px;color:#9ca3af;line-height:1.7;margin-bottom:12px">Trae solos los movimientos de las cuentas de esta empresa. Conviene que lo conecte la dueña de las cuentas, desde su usuario: así sus claves y sus otras cuentas quedan solo en su SimpleFIN.</div><button class="btn btn-ghost btn-sm" onclick="abrirConectar()">Conectar desde aquí</button>`}</div>`;
@@ -5893,14 +5895,18 @@ async function desconectarBanco(){
 function abrirConectar(){BCO_P={paso:"codigo",aviso:""};goTab("dia");document.getElementById("content").scrollTop=0}
 async function abrirCuentas(){
   BCO_P={paso:"espera",t:"Leyendo tus cuentas…"};goTab("dia");
-  try{const d=await pedirBanco("cuentas");BCO_P={paso:"cuentas",l:d.cuentas,aviso:d.aviso}}catch(e){BCO_P=null;toast("⚠️ "+e.message,6000)}
+  try{const d=await pedirBanco("cuentas");BCO_P={paso:"cuentas",l:prepararCuentas(d.cuentas),aviso:d.aviso}}catch(e){BCO_P=null;toast("⚠️ "+e.message,6000)}
   renderContent();
 }
+// La terminación que ya se sabe que es personal sale marcada como personal
+const finNombre=t=>(String(t||"").match(/(\d{4})\)?\s*$/)||[])[1]||"";
+const esPersonal=c=>{const f=finNombre(c.nombre);return !!f&&(S.lenders||[]).some(l=>String(l.fin||"").split(/[,\s]+/).includes(f))};
+const prepararCuentas=l=>l.map(c=>c.nueva&&esPersonal(c)?{...c,usar:false,ref:true}:c);
 function renderConectar(){
   const p=BCO_P,cab=`<button class="dia-atras" onclick="BCO_P=null;leerBanco().then(()=>renderContent())">‹ Salir</button>`,av=p.aviso?`<p role="status" style="margin-top:14px;color:#fbbf24">${escHtml(p.aviso)}</p>`:"";
   if(p.paso==="espera")return `<div class="dia"><h1 style="margin-top:60px" role="status">${p.t}</h1><p style="margin-top:10px">Puede tardar un minuto. No cierres esta pantalla.</p></div>`;
-  if(p.paso==="cuentas")return `<div class="dia">${cab}<h1>¿Cuáles son del negocio?</h1>${av}<p style="margin-top:8px"><small>Marca solo las cuentas y tarjetas de ${escHtml(S.settings.companyName||"la empresa")}. Las personales, déjalas sin marcar: no se lee nada de ellas.</small></p>
-    <div class="dia-op">${p.l.map((c,i)=>`<label class="f"><span>${escHtml(c.nombre)}<br><small>${escHtml(c.banco)}</small></span><input type="checkbox" style="width:24px;height:24px;flex:none" ${c.usar?"checked":""} onchange="BCO_P.l[${i}].usar=this.checked"></label>`).join("")}</div>
+  if(p.paso==="cuentas")return `<div class="dia">${cab}<h1>¿Cuáles son del negocio?</h1>${av}<p style="margin-top:8px"><small>Marca solo las cuentas y tarjetas de ${escHtml(S.settings.companyName||"la empresa")}. Si una cuenta es personal, elige «Personal»: sus compras no entran en los libros, solo se miran sus transferencias para saber cuáles vienen del negocio.</small></p>
+    <div class="dia-op">${p.l.map((c,i)=>`<label class="f" style="flex-wrap:wrap"><span style="flex:1;min-width:170px">${escHtml(c.nombre)}<br><small>${escHtml(c.banco)}</small></span><select style="font-size:16px;min-height:46px" aria-label="${escHtml(c.nombre)}" onchange="Object.assign(BCO_P.l[${i}],{usar:this.value==='n',ref:this.value==='p'})">${[["n","Del negocio"],["p","Personal"],["","No usar"]].map(([v,t])=>`<option value="${v}" ${v===(c.usar?"n":c.ref?"p":"")?"selected":""}>${t}</option>`).join("")}</select></label>`).join("")}</div>
     ${p.l.length?`<button class="dia-ok" onclick="guardarCuentas()">Listo, traer movimientos</button>`:`<button class="dia-ok" onclick="abrirCuentas()">Probar otra vez</button>`}</div>`;
   const li=(n,t,x)=>`<div style="display:flex;gap:14px;margin-top:22px"><div aria-hidden="true" style="flex:none;width:30px;height:30px;border-radius:50%;background:#1f2937;display:grid;place-items:center;font-weight:650">${n}</div><div style="flex:1;min-width:0"><b style="font-weight:600">${t}</b><br>${x}</div></div>`;
   return `<div class="dia">${cab}<h1>Conectar el banco</h1><p style="margin-top:8px"><small>SimpleFIN es el servicio que lee los movimientos del banco. Solo puede mirar: no puede mover dinero. Cuesta unos $15 al año.</small></p>
@@ -5913,15 +5919,18 @@ function renderConectar(){
 async function conectarBanco(){
   const c=document.getElementById("bco-c").value.trim();if(c.length<20){BCO_P.aviso="Pega el código completo de SimpleFIN.";return renderContent()}
   BCO_P={paso:"espera",t:"Conectando…"};renderContent();
-  try{const d=await pedirBanco("conectar",{codigo:c});BCO_P={paso:"cuentas",l:d.cuentas,aviso:d.aviso}}
+  try{const d=await pedirBanco("conectar",{codigo:c});BCO_P={paso:"cuentas",l:prepararCuentas(d.cuentas),aviso:d.aviso}}
   catch(e){const b=await leerBanco();BCO_P=b&&b.conectado&&b.mio&&!b.cuentas.length?{paso:"cuentas",l:[],aviso:"El banco quedó conectado, pero no pude leer las cuentas."}:{paso:"codigo",aviso:e.message}}
   renderContent();document.getElementById("content").scrollTop=0;
 }
 async function guardarCuentas(){
   const l=BCO_P.l,u=l.filter(c=>c.usar).map(c=>c.id);if(!u.length){BCO_P.aviso="Marca al menos una cuenta del negocio.";return renderContent()}
+  const raras=l.filter(c=>c.usar&&esPersonal(c));
+  if(raras.length&&!confirm(`${raras.map(c=>c.nombre).join(", ")} está anotada como cuenta personal de ${S.lenders[0].name}.\n\nSi la marcas como del negocio, sus compras personales entrarán en los libros. ¿Seguir?`))return;
+  const pr=l.filter(c=>c.ref&&!c.usar).map(c=>c.id);
   BCO_P={paso:"espera",t:"Trayendo los movimientos…"};renderContent();
   try{
-    const r=await pedirBanco("elegir",{usar:u});await despuesDelBanco();await leerBanco();BCO_P=null;
+    const r=await pedirBanco("elegir",{usar:u,ref:pr});await despuesDelBanco();await leerBanco();BCO_P=null;
     NT_FIN={t:"El banco está conectado.",s:`Entraron ${r.nuevas} movimientos${r.repetidas?`. ${r.repetidas} ya estaban y no se repitieron`:""}. Desde ahora se actualiza solo.`};updateSidebar();
   }catch(e){BCO_P={paso:"cuentas",l,aviso:e.message}}
   renderContent();document.getElementById("content").scrollTop=0;
@@ -6385,9 +6394,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.14"; //@build
+const BUILD="2026-12-16.15"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.13","16 dic 2026","Banco directo: una cuenta personal puede servir solo para reconocer transferencias, sin que sus gastos entren en los libros."],
   ["2.12","16 dic 2026","Conexión directa con el banco por SimpleFIN: los movimientos entran solos y Mi día pregunta para qué fue cada transferencia."],
   ["2.11.1","16 dic 2026","Mi día ya no muestra quién debe dinero hasta que actives la opción en Por revisar."],
   ["2.11","16 dic 2026","Los recibos claros entran en los libros al momento, los anote quien los anote. Dos equipos abiertos a la vez ya no se pisan los cambios."],
