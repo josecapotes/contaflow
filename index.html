@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.11</title>
+<title>ContaFlow v2.11.1</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -199,7 +199,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.11</div>
+      <div class="logo-ver">v2.11.1</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -5468,6 +5468,8 @@ function pendientesDia(){
   });
   return R;
 }
+// Apagado hasta verificar qué facturas siguen abiertas
+const verDeudas=()=>S.settings.diaDeudas===true;
 function deudoresDia(){
   const ya=new Set(notasNuevas().filter(n=>n.tipo==="cobro"&&n.facturaId).map(n=>n.facturaId));
   return (S.invoices||[]).filter(f=>!["borrador","anulada","pagada"].includes(estadoFactura(f))&&!ya.has(f.id)).map(f=>({f,b:balanceFactura(f)})).sort((a,b)=>b.b-a.b);
@@ -5481,7 +5483,7 @@ function renderDia(){
   <label class="dia-foto"><span aria-hidden="true" style="font-size:40px;line-height:1">📷</span><span><b>Foto del recibo</b><small>La app lo lee y te pregunta lo que falte</small></span><input type="file" accept="image/*" onchange="reciboDirecto(this.files[0])"></label>
   <div class="dia-acc">${A("gasto","🧾","Pagué, sin recibo")}${A("cobro","💵","Me pagaron")}${A("venta","🛍️","Vendí algo")}${A("mov","🔁","Moví dinero")}</div>
   ${pend.length?`<h2>Para no olvidar</h2>${pend.map(p=>`<div class="dia-li"><div>${p.t}</div><button class="dia-b" onclick="${p.fn}">${p.b}</button></div>`).join("")}`:""}
-  ${deu.length?`<h2>Te deben ${fmt(tot)}</h2>${deu.slice(0,S.diaTodo?99:4).map(({f,b})=>`<div class="dia-li"><div>${escHtml(nombreCliente(f.clienteId))}<br><small>${fmt(b)} · factura del ${fechaLarga(f.fecha)}</small></div><button class="dia-b" onclick="nuevaNota('cobro',{facturaId:'${escHtml(f.id)}'})">Ya me pagó</button></div>`).join("")}${deu.length>4&&!S.diaTodo?`<button class="dia-atras" onclick="S.diaTodo=1;renderContent()">Ver los ${deu.length}</button>`:""}`:""}
+  ${deu.length&&verDeudas()?`<h2>Te deben ${fmt(tot)}</h2>${deu.slice(0,S.diaTodo?99:4).map(({f,b})=>`<div class="dia-li"><div>${escHtml(nombreCliente(f.clienteId))}<br><small>${fmt(b)} · factura del ${fechaLarga(f.fecha)}</small></div><button class="dia-b" onclick="nuevaNota('cobro',{facturaId:'${escHtml(f.id)}'})">Ya me pagó</button></div>`).join("")}${deu.length>4&&!S.diaTodo?`<button class="dia-atras" onclick="S.diaTodo=1;renderContent()">Ver los ${deu.length}</button>`:""}`:""}
   ${ult.length?`<h2>Lo último que anotaste</h2>${ult.map(n=>`<div class="dia-li"><div>${textoNota(n)}<br><small>${fechaLarga(n.fecha)} · ${n.estado==="nueva"?"En revisión":n.auto?`Colocado en ${escHtml((etiqClase(n.clase)||"su sitio").toLowerCase())} ✓`:"Revisado ✓"}</small></div>${n.estado==="nueva"&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="quitarNota('${n.id}')">Borrar</button>`:n.auto&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="deshacerNota('${n.id}',1)">No es correcto</button>`:""}</div>`).join("")}`:""}
   <div style="margin-top:34px;padding-bottom:30px">${ESP?`<small>${escHtml(S.settings.companyName||"")} · ${escHtml(USER.email||"")}</small><br><button class="dia-atras" onclick="authLogout()">Salir</button>`:modoFacil()?`<button class="dia-atras" onclick="ponerFacil(false)">Ver el programa completo</button>`:`<button class="dia-b" onclick="ponerFacil(true)">Usar solo esta pantalla en este equipo</button><br><small style="display:block;margin-top:8px">Esconde el menú de contabilidad. Se puede volver cuando quieras.</small>`}</div></div>`;
 }
@@ -5492,7 +5494,7 @@ function renderAccesos(){
   if(!ACC||ACC.co!==S.companyId){cargarAccesos();return ""}
   const L=ACC.l;
   return `<div class="card" style="margin-bottom:14px"><div class="section-title">👥 Personas con acceso a ${escHtml(S.settings.companyName||"")}</div>
-  <div style="font-size:11.5px;color:#9ca3af;line-height:1.7;margin-bottom:12px">Ven solo esta empresa y solo la pantalla Mi día: anotan pagos, cobros y ventas, y ven quién debe dinero. No pueden cambiar los libros ni ver tus otras empresas.</div>
+  <div style="font-size:11.5px;color:#9ca3af;line-height:1.7;margin-bottom:12px">Ven solo esta empresa y solo la pantalla Mi día: anotan pagos, cobros y ventas. No pueden cambiar los libros ni ver tus otras empresas.</div>
   ${L.map(m=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--border);font-size:12px;flex-wrap:wrap"><div><strong style="font-weight:600">${escHtml(m.nombre||m.email)}</strong> <span style="color:#9ca3af">${escHtml(m.email)}</span><br><span style="font-size:11px;color:${m.activo?(m.user_id?"#10b981":"#f59e0b"):"#9ca3af"}">${!m.activo?"Sin acceso":m.user_id?`Último acceso: ${m.ultimo_acceso?new Date(m.ultimo_acceso).toLocaleString("es-PR",{dateStyle:"medium",timeStyle:"short"}):"—"}`:"Todavía no ha entrado"}</span></div><div style="display:flex;gap:6px">${m.activo&&!m.user_id?`<button class="btn btn-ghost btn-sm" onclick="copiarInvitacion('${m.id}')">Copiar mensaje</button>`:""}<button class="btn btn-ghost btn-sm" onclick="cambiarAcceso('${m.id}',${!m.activo})">${m.activo?"Quitar acceso":"Devolver acceso"}</button></div></div>`).join("")}
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><input id="acc-n" placeholder="Nombre" aria-label="Nombre" style="flex:1;min-width:120px"><input id="acc-e" type="email" placeholder="correo@ejemplo.com" aria-label="Correo" style="flex:2;min-width:180px"><button class="btn btn-primary btn-sm" onclick="darAcceso()">Dar acceso</button></div></div>`;
 }
@@ -5535,7 +5537,7 @@ function pasosNota(){
     {k:"propio",t:"¿Era para el negocio?",op:[["no","Sí, para el negocio"],["si","No, era algo personal"]],si:()=>!String(n.medio).startsWith("p:")&&!n.leido},
     {k:"fecha",t:"¿Cuándo lo pagaste?",dia:1}];
   if(n.tipo==="cobro")return [
-    {k:"facturaId",t:"¿Quién te pagó?",op:[...deudoresDia().map(({f,b})=>[f.id,nombreCliente(f.clienteId),`debe ${fmt(b)}`]),["otra","No está en la lista"]]},
+    {k:"facturaId",t:"¿Quién te pagó?",op:[...deudoresDia().map(({f,b})=>[f.id,nombreCliente(f.clienteId),verDeudas()?`debe ${fmt(b)}`:`factura del ${fechaLarga(f.fecha)}`]),["otra","No está en la lista"]]},
     {k:"quien",t:"¿Cómo se llama el cliente?",txt:"Nombre",lista:(S.customers||[]).map(c=>c.name),si:()=>n.facturaId==="otra"},
     {k:"monto",t:"¿Cuánto te pagó?",num:1},
     {k:"metodo",t:"¿Cómo te pagó?",op:METODO_F},
@@ -5592,7 +5594,7 @@ function opNota(j){
   const x=NT.solo?pasosVivos()[0]:pasosVivos()[NT.i],v=x.op[j][0];NT.n[x.k]=v;
   if(x.k==="duda"&&v!=="_texto"){NT.n.clase=v;if(v==="personal"){NT.n.propio="si";NT.n.clase="otro"}else delete NT.n.propio}
   if((x.k==="duda"&&v!=="_texto")||x.k==="clase"){if(NT.n.clase!=="otro")NT.n.seguro=1;else delete NT.n.seguro}
-  if(x.k==="facturaId"){const f=(S.invoices||[]).find(y=>y.id===v);NT.n.quien=f?nombreCliente(f.clienteId):"";NT.n.monto=f?balanceFactura(f):""}
+  if(x.k==="facturaId"){const f=(S.invoices||[]).find(y=>y.id===v);NT.n.quien=f?nombreCliente(f.clienteId):"";NT.n.monto=f&&verDeudas()?balanceFactura(f):""}
   if(x.k==="clase"&&v!=="otro")NT.n.que="";
   if(x.k==="medio"&&String(v).startsWith("p:"))delete NT.n.propio;
   if(x.k==="pagado"&&v==="no")delete NT.n.metodo;
@@ -5759,7 +5761,7 @@ function renderRevisar(){
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">${acc}<button class="btn btn-ghost btn-sm" onclick="revListo('${id}')">Ya está en los libros</button><button class="btn btn-ghost btn-sm" onclick="quitarNota('${id}')">Descartar</button></div></div>`};
   return `<div style="max-width:860px"><div style="margin-bottom:14px"><div style="font-size:15px;font-weight:600">Por revisar</div><div style="font-size:11px;color:#9ca3af">Lo que se anotó en Mi día. Entra en los libros cuando lo aceptas aquí.</div></div>${l.map(card).join("")||`<div class="card" style="text-align:center;padding:34px;color:#9ca3af;font-size:12.5px">No hay nada por revisar</div>`}
   ${(()=>{const a=(S.notas||[]).filter(n=>n.auto).sort((x,y)=>y.creado-x.creado).slice(0,40);return `<div class="card" style="margin-top:20px"><div class="section-title">Colocado automáticamente</div>
-    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:12px;margin-bottom:10px"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${S.settings.autoFacil===false?"":"checked"} onchange="ajusteAuto('autoFacil',this.checked)">Colocar solos los recibos claros</label><label style="display:flex;gap:8px;align-items:center">Hasta <input type="number" min="0" step="50" style="width:100px" value="${limiteAuto()}" onchange="ajusteAuto('autoLimite',Number(this.value)||0)"></label></div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:12px;margin-bottom:10px"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${S.settings.autoFacil===false?"":"checked"} onchange="ajusteAuto('autoFacil',this.checked)">Colocar solos los recibos claros</label><label style="display:flex;gap:8px;align-items:center">Hasta <input type="number" min="0" step="50" style="width:100px" value="${limiteAuto()}" onchange="ajusteAuto('autoLimite',Number(this.value)||0)"></label><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${verDeudas()?"checked":""} onchange="ajusteAuto('diaDeudas',this.checked)">Mostrar en Mi día quién debe dinero</label></div>
     ${a.map(n=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--border);font-size:12px"><div><strong style="font-weight:600">${fmt(n.monto)} · ${escHtml(n.quien||"")}</strong><br><span style="color:#9ca3af;font-size:11px">${n.fecha} · ${escHtml(etiqClase(n.clase))}${n.que?` · ${escHtml(n.que)}`:""} · ${escHtml(etiqMedio(n))}</span></div><div style="display:flex;gap:6px">${n.foto?`<button class="btn btn-ghost btn-sm" onclick="verFoto('${n.id}')">📷</button>`:""}<button class="btn btn-ghost btn-sm" onclick="deshacerNota('${n.id}')">Deshacer</button></div></div>`).join("")||`<div style="font-size:12px;color:#9ca3af">Todavía no hay recibos colocados</div>`}</div>`})()}</div>`;
 }
 function deudoresRev(n){return (S.invoices||[]).filter(f=>!["borrador","anulada","pagada"].includes(estadoFactura(f))).map(f=>({f,b:balanceFactura(f)})).sort((a,b)=>(b.f.id===n.facturaId)-(a.f.id===n.facturaId)||(normNombre(nombreCliente(b.f.clienteId))===normNombre(n.quien))-(normNombre(nombreCliente(a.f.clienteId))===normNombre(n.quien)))}
@@ -6242,9 +6244,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.12"; //@build
+const BUILD="2026-12-16.13"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.11.1","16 dic 2026","Mi día ya no muestra quién debe dinero hasta que actives la opción en Por revisar."],
   ["2.11","16 dic 2026","Los recibos claros entran en los libros al momento, los anote quien los anote. Dos equipos abiertos a la vez ya no se pisan los cambios."],
   ["2.10","16 dic 2026","Usuarios propios: da acceso a una persona solo a una empresa y solo a Mi día. El límite está en la base de datos."],
   ["2.9","16 dic 2026","Foto del recibo: la IA lo lee, pregunta solo lo que falta y lo coloca en su sitio. Lo dudoso va a Por revisar y todo se puede deshacer."],
