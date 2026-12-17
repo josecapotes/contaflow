@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.10</title>
+<title>ContaFlow v2.11</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -199,7 +199,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.10</div>
+      <div class="logo-ver">v2.11</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -552,17 +552,55 @@ async function dbGetRaw(k){
       if(error)throw error;
       const val=data?data.value:null;
       if(val!==null){await idbSet(k,val);await anotarMeta("__ver",k,data.updated_at||null);}
+      if(MEZCLA.test(k))BASE.set(k,{ver:data?data.updated_at:null,json:JSON.stringify(val||[])});
       return val;
     }catch(e){console.warn("Lectura nube falló, uso caché local:",e.message);return await idbGet(k);}
   }
   return await idbGet(k);
+}
+// Listas que pueden cambiar a la vez desde otro equipo. BASE guarda lo último que esta pestaña leyó de la nube.
+const MEZCLA=/^co:[^:]+:(bills|vendors|txns:\d{4})$/,BASE=new Map();
+// Tres versiones por fila: la que leí, la mía y la de la nube. Lo que yo no toqué se toma de la nube.
+function mezclarListas(base,mio,nube){
+  const J=JSON.stringify,m=l=>new Map(l.map(x=>[x.id,x])),B=m(base),M=m(mio),N=m(nube),R=[];
+  mio.forEach(x=>{const b=B.get(x.id),n=N.get(x.id);
+    if(!b){R.push(x);return}
+    const igual=J(b)===J(x);
+    if(!n){if(!igual)R.push(x);return}
+    R.push(igual?n:x)});
+  nube.forEach(x=>{if(!M.has(x.id)&&!B.has(x.id))R.push(x)});
+  return R;
+}
+function aplicarLista(k,l){   // refleja en pantalla lo que se guardó
+  if(!k.startsWith(`co:${S.companyId}:`))return;
+  const c=k.slice(`co:${S.companyId}:`.length);
+  if(c==="bills"||c==="vendors")S[c]=l;else{const y=+c.slice(5);S.allTxns[y]=l;if(y===Number(S.year))S.txns=l}
+}
+async function subirMezclando(k,v){
+  let mio=v;
+  for(let i=0;i<4;i++){
+    const b=BASE.get(k),ahora=new Date().toISOString();let r;
+    if(b.ver)r=await sb.from("app_data").update({value:mio,updated_at:ahora}).eq("user_id",USER.id).eq("key",k).eq("updated_at",b.ver).select("updated_at");
+    else{r=await sb.from("app_data").insert({user_id:USER.id,key:k,value:mio,updated_at:ahora}).select("updated_at");if(r.error&&r.error.code==="23505")r={data:[]}}
+    if(r.error)throw r.error;
+    if((r.data||[]).length){
+      const ver=r.data[0].updated_at;BASE.set(k,{ver,json:JSON.stringify(mio)});await anotarMeta("__ver",k,ver);
+      if(mio!==v){await idbSet(k,mio);aplicarLista(k,mio)}
+      return;
+    }
+    const n=await sb.from("app_data").select("value,updated_at").eq("user_id",USER.id).eq("key",k).maybeSingle();if(n.error)throw n.error;
+    const nube=n.data&&Array.isArray(n.data.value)?n.data.value:[];
+    mio=mezclarListas(JSON.parse(b.json),mio,nube);BASE.set(k,{ver:n.data?n.data.updated_at:null,json:JSON.stringify(nube)});
+  }
+  throw new Error("No se pudo guardar por cambios simultáneos");
 }
 async function dbSetRaw(k,v){
   if(ESP)return;   // quien solo anota no escribe en los libros
   await idbSet(k,v); // siempre guarda local primero
   if(sb&&USER&&!OFFLINE){
     try{
-      await subirClave(k,v);
+      if(MEZCLA.test(k)&&BASE.has(k)&&Array.isArray(v)&&!(await leerMeta("__pend"))[k])await subirMezclando(k,v);
+      else{await subirClave(k,v);if(MEZCLA.test(k))BASE.delete(k)}
       await anotarMeta("__pend",k,undefined);
     }catch(e){
       console.warn("Escritura nube falló:",e.message);
@@ -5361,7 +5399,7 @@ const hayNube=()=>sb&&USER&&!OFFLINE;
 function limpiarNota(f){
   const d=f.data||{},T=(v,m)=>v===undefined||v===null?undefined:String(v).slice(0,m),n={...d,id:f.id,estado:f.estado,creado:Date.parse(f.creado)||0,ajena:!!(USER&&f.autor!==USER.id)};
   n.tipo=["gasto","cobro","venta","mov"].includes(d.tipo)?d.tipo:"gasto";n.fecha=/^\d{4}-\d\d-\d\d$/.test(d.fecha||"")?d.fecha:hoyISO();n.monto=Math.max(0,aCts(d.monto)/100);if(d.abono!==undefined)n.abono=Math.max(0,aCts(d.abono)/100);
-  ["quien","que","medio","clase","metodo","ivu","pagado","dir","propio","fijo","facturaId","tarjeta","explica","motivo","codigo"].forEach(k=>{const v=T(d[k],160);if(v===undefined)delete n[k];else n[k]=v});
+  ["quien","que","medio","clase","metodo","ivu","pagado","dir","propio","fijo","facturaId","tarjeta","explica","motivo","codigo","cuenta"].forEach(k=>{const v=T(d[k],160);if(v===undefined)delete n[k];else n[k]=v});
   if(f.estado==="nueva")["auto","billId","txId","antes"].forEach(k=>delete n[k]);   // eso solo lo pone la revisión
   return n;
 }
@@ -5387,18 +5425,13 @@ async function guardarCambioNota(n){
   const {error}=await sb.from("app_notas").update({estado:n.estado,data:datosNota(n)}).eq("id",n.id);if(error)throw error;
   S.notas=S.notas.map(x=>x.id===n.id?n:x);
 }
-// Solo un equipo a la vez coloca una anotación
-async function reservarNota(id){
-  if(!hayNube())return false;
-  const {data,error}=await sb.from("app_notas").update({tomado:new Date().toISOString()}).eq("id",id).eq("estado","nueva").or(`tomado.is.null,tomado.lt.${new Date(Date.now()-120000).toISOString()}`).select("id");
-  return !error&&(data||[]).length===1;
-}
 async function traerNotas(){
   const co=S.companyId,l=await leerNotas();
   if(co!==S.companyId)return;
-  if(JSON.stringify(l)!==JSON.stringify(S.notas||[])){S.notas=l;buildNav();if((S.tab==="dia"&&!NT)||S.tab==="revisar")renderContent()}
+  if(JSON.stringify(l)!==JSON.stringify(S.notas||[])){
+    const A=x=>x.filter(n=>n.auto).map(n=>n.id+(n.billId||n.txId)).sort().join(),otro=A(l)!==A(S.notas||[]);
+    S.notas=l;if(otro&&!ESP)await releerLibros(l);buildNav();if(otro)updateSidebar();if((S.tab==="dia"&&!NT)||S.tab==="revisar")renderContent()}
   if(ESP)return;
-  for(const n of S.notas.filter(x=>x.auto&&x.reclamo)){if(enCierre(n.fecha))continue;await deshacerNota(n.id,1)}
   await colocarEsperas();
 }
 async function cerrarNota(id,mas={}){
@@ -5449,7 +5482,7 @@ function renderDia(){
   <div class="dia-acc">${A("gasto","🧾","Pagué, sin recibo")}${A("cobro","💵","Me pagaron")}${A("venta","🛍️","Vendí algo")}${A("mov","🔁","Moví dinero")}</div>
   ${pend.length?`<h2>Para no olvidar</h2>${pend.map(p=>`<div class="dia-li"><div>${p.t}</div><button class="dia-b" onclick="${p.fn}">${p.b}</button></div>`).join("")}`:""}
   ${deu.length?`<h2>Te deben ${fmt(tot)}</h2>${deu.slice(0,S.diaTodo?99:4).map(({f,b})=>`<div class="dia-li"><div>${escHtml(nombreCliente(f.clienteId))}<br><small>${fmt(b)} · factura del ${fechaLarga(f.fecha)}</small></div><button class="dia-b" onclick="nuevaNota('cobro',{facturaId:'${escHtml(f.id)}'})">Ya me pagó</button></div>`).join("")}${deu.length>4&&!S.diaTodo?`<button class="dia-atras" onclick="S.diaTodo=1;renderContent()">Ver los ${deu.length}</button>`:""}`:""}
-  ${ult.length?`<h2>Lo último que anotaste</h2>${ult.map(n=>`<div class="dia-li"><div>${textoNota(n)}<br><small>${fechaLarga(n.fecha)} · ${n.estado==="nueva"||n.reclamo?"En revisión":n.auto?`Colocado en ${escHtml((etiqClase(n.clase)||"su sitio").toLowerCase())} ✓`:"Revisado ✓"}</small></div>${n.estado==="nueva"&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="quitarNota('${n.id}')">Borrar</button>`:n.auto&&!n.reclamo&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="deshacerNota('${n.id}',1)">No es correcto</button>`:""}</div>`).join("")}`:""}
+  ${ult.length?`<h2>Lo último que anotaste</h2>${ult.map(n=>`<div class="dia-li"><div>${textoNota(n)}<br><small>${fechaLarga(n.fecha)} · ${n.estado==="nueva"?"En revisión":n.auto?`Colocado en ${escHtml((etiqClase(n.clase)||"su sitio").toLowerCase())} ✓`:"Revisado ✓"}</small></div>${n.estado==="nueva"&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="quitarNota('${n.id}')">Borrar</button>`:n.auto&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="deshacerNota('${n.id}',1)">No es correcto</button>`:""}</div>`).join("")}`:""}
   <div style="margin-top:34px;padding-bottom:30px">${ESP?`<small>${escHtml(S.settings.companyName||"")} · ${escHtml(USER.email||"")}</small><br><button class="dia-atras" onclick="authLogout()">Salir</button>`:modoFacil()?`<button class="dia-atras" onclick="ponerFacil(false)">Ver el programa completo</button>`:`<button class="dia-b" onclick="ponerFacil(true)">Usar solo esta pantalla en este equipo</button><br><small style="display:block;margin-top:8px">Esconde el menú de contabilidad. Se puede volver cuando quieras.</small>`}</div></div>`;
 }
 // ── Personas con acceso ──
@@ -5647,64 +5680,37 @@ async function interpretar(r){
   renderContent();document.getElementById("content").scrollTop=0;
 }
 // ── Colocar en los libros ──
-// Solo lo que está claro. Lo demás devuelve el motivo y espera en Por revisar.
+// Las reglas están en la base de datos (colocar_nota): así un recibo claro entra al
+// momento aunque quien anota no pueda tocar los libros. Aquí solo se pide y se refresca.
 const limiteAuto=()=>{const v=Number(S.settings.autoLimite);return S.settings.autoLimite===undefined||!(v>=0)?500:v};
-async function colocarNota(n){
-  if(S.settings.autoFacil===false)return {motivo:"La colocación automática está apagada"};
-  if(n.tipo!=="gasto"||!n.leido||n.mal)return {motivo:n.mal?"Marcado como incorrecto":""};
-  if(n.propio==="si")return {motivo:"Es un gasto personal"};
-  if(!n.seguro)return {motivo:"Falta confirmar qué era"};
-  if(n.monto>limiteAuto())return {motivo:`Pasa de ${fmt(limiteAuto())}`};
-  if(enCierre(n.fecha))return {motivo:"El mes está cerrado"};
-  const c=cuentaNota(n);if(!S.coa.some(x=>x.code===c))return {motivo:"Falta elegir la cuenta"};
-  const m=String(n.medio||"");
-  if((S.notas||[]).some(x=>x.id!==n.id&&x.tipo==="gasto"&&x.fecha===n.fecha&&aCts(x.monto)===aCts(n.monto)))return {motivo:"Parece repetido: hay otra anotación del mismo día y cantidad"};
-  if(m.startsWith("p:")){
-    const p=(S.lenders||[])[0];if(!p||!cuentaCxP())return {motivo:"Falta indicar quién lo pagó"};
-    S.bills=(await dbGet("bills"))||[];S.vendors=(await dbGet("vendors"))||[];
-    let v=S.vendors.find(x=>normNombre(x.name)===normNombre(n.quien));
-    if(S.bills.some(b=>b.estado==="registrada"&&totalBill(b)===aCts(n.monto)&&daysDiff(b.fecha,n.fecha)<=3))return {motivo:"Parece repetido: ya hay una compra de esa cantidad"};
-    if(!v){v={id:`ven_${Date.now()}`,name:n.quien||"Sin nombre",email:"",tel:"",dias:"",code:c,nota:""};S.vendors=[...S.vendors,v];await dbSet("vendors",S.vendors)}
-    const fin=String(p.fin||"").split(/[,\s]+/)[0],med=m.slice(2)==="Cuenta"&&fin?`Cuenta ${fin}`:m.slice(2);
-    const b={id:`bill_${Date.now()}`,vendorId:v.id,numero:"",fecha:n.fecha,vence:"",nota:"Desde la foto del recibo",ivu:0,ivuCta:"",estado:"registrada",lineas:[{desc:n.que||etiqClase(n.clase),cant:1,precio:n.monto,code:c}],pagos:[{fecha:n.fecha,monto:n.monto,cuenta:p.code,medio:med}]};
-    S.bills=[...S.bills,b];await guardarBills();
-    const y=+n.fecha.slice(0,4);if(!S.years.includes(y)){S.years=[...S.years,y].sort();await saveYears()}
-    return {billId:b.id,persona:p.name};
-  }
-  if(m!=="cuenta"&&m!=="tarjeta")return {motivo:"No se sabe con qué se pagó"};
-  const t=movimientoDeNota(n).filter(t=>t.kind!=="transfer");
-  if(!t.length)return {motivo:"Todavía no aparece en el banco",espera:1};
-  if(t.length>1||t[0].coaManual)return {motivo:t.length>1?"Hay varios movimientos iguales en el banco":"Ese movimiento ya se clasificó a mano"};
-  const a=t[0],antes={coaCode:a.coaCode||"",coaManual:!!a.coaManual,counterparty:a.counterparty||"",note:a.note||""};
-  await tocarTx(n.fecha,a.id,x=>({...x,coaCode:c,coaManual:true,counterparty:x.counterparty||n.quien||"",note:x.note||n.que||""}));
-  return {txId:a.id,antes};
-}
-async function tocarTx(fecha,id,fn){
-  const y=+fecha.slice(0,4);
-  if(y===Number(S.year)){S.txns=S.txns.map(t=>t.id===id?fn(t):t);await saveTxns()}else{S.allTxns[y]=(S.allTxns[y]||[]).map(t=>t.id===id?fn(t):t);await dbSet(`txns:${y}`,S.allTxns[y])}
+async function releerLibros(notas){
+  const co=S.companyId,A=[...new Set((notas||[]).filter(n=>n.txId||n.antes).map(n=>+n.fecha.slice(0,4)).concat(S.txns.length?[Number(S.year)]:[]))];
+  const b=(await dbGet("bills"))||[],v=(await dbGet("vendors"))||[],ys=(await dbGet("years"))||S.years,T=[];
+  for(const y of A)T.push([y,(await dbGet(`txns:${y}`))||[]]);
+  if(co!==S.companyId)return;
+  S.bills=b;S.vendors=v;S.years=ys;T.forEach(([y,l])=>{S.allTxns[y]=l;if(y===Number(S.year))S.txns=l});
 }
 async function intentarColocar(id){
-  let n=notaDe(id);if(ESP||!n||n.estado!=="nueva"||!(await reservarNota(id)))return null;
-  let r;try{r=await colocarNota(n)}catch(e){console.warn(e.message);r={motivo:"No se pudo colocar sola"}}
-  if(r.billId||r.txId)await cerrarNota(id,{...r,auto:1,motivo:""});
-  else if((r.motivo||"")!==(n.motivo||""))await guardarCambioNota({...n,motivo:r.motivo,espera:r.espera||0});
-  if(!r.billId&&!r.txId)await sb.from("app_notas").update({tomado:null}).eq("id",id);
+  const n=notaDe(id);if(!n||n.estado!=="nueva"||!hayNube())return null;
+  const {data:r,error}=await sb.rpc("colocar_nota",{p_id:id});
+  if(error){console.warn(error.message);return null}
+  if(r.billId||r.txId||r.ya){const co=S.companyId,l=await leerNotas();if(co===S.companyId){S.notas=l;await releerLibros(l.filter(x=>x.id===id))}}
+  else S.notas=S.notas.map(x=>x.id===id?{...x,motivo:r.motivo||"",espera:r.espera||0}:x);
   return r;
 }
 // Los recibos pagados con la cuenta del negocio esperan a que llegue el movimiento del banco
 let __esperando=false;
 async function colocarEsperas(){
   if(__esperando)return;__esperando=true;let k=0;
-  try{for(const n of notasNuevas().filter(x=>x.leido&&!x.mal&&(x.espera||!x.motivo))){const r=await intentarColocar(n.id);if(r&&(r.txId||r.billId))k++}}finally{__esperando=false}
+  try{for(const n of notasNuevas().filter(x=>x.leido&&!x.mal&&(x.espera||x.motivo===undefined))){const r=await intentarColocar(n.id);if(r&&(r.txId||r.billId))k++}}finally{__esperando=false}
   if(k){updateSidebar();if(!NT&&["dia","revisar"].includes(S.tab))renderContent();toast(`✅ ${k} ${k===1?"recibo colocado":"recibos colocados"}`)}
 }
 async function deshacerNota(id,mal){
   const n=notaDe(id);if(!n||!n.auto)return;
-  if(ESP){const {error}=await sb.rpc("nota_reclamar",{p_id:id});if(error)return toast("No hay conexión. Prueba otra vez.");S.notas=S.notas.map(x=>x.id===id?{...x,reclamo:1}:x);renderContent();return toast("Gracias. Queda para revisar.")}
-  if(enCierre(n.fecha))return toast(`🔒 ${nombreMes(n.fecha.slice(0,7))} está cerrado`);
-  if(n.billId){S.bills=((await dbGet("bills"))||[]).map(b=>b.id===n.billId?{...b,pagos:[],estado:"anulada"}:b);await guardarBills()}
-  if(n.txId&&n.antes)await tocarTx(n.fecha,n.txId,t=>{const r={...t,...n.antes};if(!n.antes.coaManual)delete r.coaManual;return r});
-  const r={...n,estado:"nueva",mal:1,motivo:mal?"Quien lo anotó dice que no es correcto":"Deshecho en la revisión"};["auto","billId","txId","antes","espera","persona"].forEach(k=>delete r[k]);delete r.reclamo;await guardarCambioNota(r);
+  const {data:r,error}=hayNube()?await sb.rpc("deshacer_nota",{p_id:id}):{error:1};
+  if(error||!r||r.error)return toast("No hay conexión. Prueba otra vez.");
+  if(r.cerrado)return toast(`🔒 ${nombreMes(n.fecha.slice(0,7))} ya está cerrado. Avisa a quien lleva la contabilidad.`);
+  const co=S.companyId,l=await leerNotas();if(co!==S.companyId)return;S.notas=l;await releerLibros([n]);
   updateSidebar();renderContent();toast(mal?"Gracias. Queda para revisar.":"Deshecho");
 }
 async function ajusteAuto(k,v){S.settings={...S.settings,[k]:v};await saveSettings();renderContent()}
@@ -5713,10 +5719,10 @@ async function guardarNota(){
   NT.id=NT.id||`nt_${Date.now()}_${Math.random().toString(36).slice(2,6)}`;
   const n={...NT.n,id:NT.id,estado:"nueva",creado:Date.now(),foto:!!NT.foto};
   if(n.facturaId==="otra")delete n.facturaId;
-  try{n.creado=Date.now();await insertarNota(n,NT.foto)}
+  try{n.creado=Date.now();if(n.tipo==="gasto")n.cuenta=cuentaNota(n);await insertarNota(n,NT.foto)}
   catch(e){NT.guardando=0;if(b){b.disabled=false;b.textContent="Guardar"}console.warn(e.message);return toast("No hay conexión. No cierres esta pantalla y prueba otra vez.",6000)}
-  const r=ESP?(n.leido&&n.seguro?{luego:1}:null):n.leido?await intentarColocar(n.id):null;NT=null;
-  NT_FIN=r&&r.billId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:`Anoté que el negocio te debe ${fmt(n.monto)}.`}:r&&r.txId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:"Ya coincide con el movimiento del banco."}:r&&r.luego?{t:"Guardado.",s:"Ya no tienes que hacer nada más."}:r&&r.espera?{t:"Guardado.",s:"Se colocará solo cuando llegue el movimiento del banco."}:{t:"Guardado.",s:"Queda para revisar. No tienes que hacer nada más."};
+  const r=n.leido?await intentarColocar(n.id):null;NT=null;
+  NT_FIN=r&&r.billId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:`Anoté que el negocio te debe ${fmt(n.monto)}.`}:r&&r.txId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:"Ya coincide con el movimiento del banco."}:r&&r.espera?{t:"Guardado.",s:"Se colocará solo cuando llegue el movimiento del banco."}:{t:"Guardado.",s:"Queda para revisar. No tienes que hacer nada más."};
   updateSidebar();renderContent();document.getElementById("content").scrollTop=0;
 }
 async function quitarNota(id){
@@ -6236,9 +6242,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.11"; //@build
+const BUILD="2026-12-16.12"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.11","16 dic 2026","Los recibos claros entran en los libros al momento, los anote quien los anote. Dos equipos abiertos a la vez ya no se pisan los cambios."],
   ["2.10","16 dic 2026","Usuarios propios: da acceso a una persona solo a una empresa y solo a Mi día. El límite está en la base de datos."],
   ["2.9","16 dic 2026","Foto del recibo: la IA lo lee, pregunta solo lo que falta y lo coloca en su sitio. Lo dudoso va a Por revisar y todo se puede deshacer."],
   ["2.8","16 dic 2026","Modo fácil: anotar pagos, cobros y ventas con preguntas sencillas y foto del recibo. Todo pasa por revisión antes de entrar en los libros."],
