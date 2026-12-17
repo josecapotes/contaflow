@@ -20,7 +20,7 @@ window.SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ContaFlow">
-<title>ContaFlow v2.11.1</title>
+<title>ContaFlow v2.12</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -199,7 +199,7 @@ body.facil #sidebar,body.facil #menu-toggle,body.facil #topbar .btn{display:none
     <div class="sidebar-logo">
       <div class="logo-name">⬡ ContaFlow</div>
       <div class="logo-sub" id="sidebar-company">Joint Strategy USA, LLC</div>
-      <div class="logo-ver">v2.11.1</div>
+      <div class="logo-ver">v2.12</div>
     </div>
     <div class="year-block" id="company-block" style="display:none">
       <div class="year-label">Empresa</div>
@@ -778,7 +778,8 @@ async function switchCompany(id){
   S.coa=DEFAULT_COA.map(x=>({...x}));
   S.bankAccounts=(id===LEGACY_CO)?DEFAULT_BANKS.map(x=>({...x})):[];
   syncCompanyIntoSettings();
-  await loadState();
+  BCO=null;await loadState();
+  await clasificarNuevos();
   syncCompanyIntoSettings();   // loadState puede traer settings guardados; la empresa manda
   buildYearSelect();buildCompanySelect();buildNav();updateSidebar();renderContent();aplicarVisibilidadSync();
   toast(`${c.icon||"🏢"} ${c.name}`);
@@ -1105,6 +1106,7 @@ async function syncMercury(year,acctMap){
 }
 
 async function handleSync(){
+  if(ESP)return;
   if((activeCompany().bankSync||(S.companyId===LEGACY_CO?"mercury":"none"))!=="mercury"){
     setErr(`⚠️ ${activeCompany().name} no está conectada a Mercury. Usa Importar CSV en Configuración.`);
     return;
@@ -1983,7 +1985,7 @@ function renderSettings(){
   </div>
   <div class="card"><div class="section-title">📅 Años Fiscales</div><div style="display:flex;gap:10px;align-items:center;margin-bottom:14px"><input id="new-year" type="number" placeholder="2026" style="width:120px" min="2020" max="2099"><button class="btn btn-primary btn-sm" onclick="addYear()">+ Agregar</button></div><div style="display:flex;gap:8px;flex-wrap:wrap">${S.years.map(y=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.3);border-radius:8px;padding:6px 12px"><span style="font-family:var(--serif);font-size:15px;color:#3b82f6;font-weight:600">${y}</span><button onclick="removeYear(${y})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:11px">🗑</button></div>`).join("")}</div></div>
   <div class="card" style="border-color:rgba(16,185,129,.3)"><div class="section-title">💾 Exportar / Importar</div><div style="background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.2);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:11px;color:#6ee7b7;line-height:1.7">⚠️ Exporta antes de subir una versión nueva a GitHub. El backup incluye TODOS los años.</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="exportAllData()">⬇️ Exportar JSON (todos los años)</button><button class="btn btn-ghost btn-sm" onclick="exportTxns()">⬇️ CSV ${S.year}</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-json')">⬆️ Importar JSON</button><button class="btn btn-ghost btn-sm" onclick="showModal('import-csv')">⬆️ Importar CSV bancario</button><button class="btn btn-ghost btn-sm" onclick="showModal('recat');setTimeout(showRecat,30)">🔁 Recategorizar ${S.year}</button></div></div>
-${renderAccesos()}<div class="card" style="margin-bottom:14px"><div class="section-title">☁️ Sesión y Sincronización</div>${USER?`<div style="font-size:12px;margin-bottom:4px">Conectado como <strong>${escHtml(USER.email||"")}</strong></div><div style="font-size:11px;color:#10b981;margin-bottom:12px">✅ Sincronizando con la nube — tus datos están en todos tus dispositivos</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="showModal('migrate')">☁️ Subir datos locales a la nube</button><button class="btn btn-ghost btn-sm" onclick="authLogout()">🚪 Cerrar sesión</button></div>`:`<div style="font-size:12px;color:#f59e0b;margin-bottom:6px">${OFFLINE?"📴 Modo local (sin conexión)":"⚠️ Sin configurar Supabase"}</div><div style="font-size:11px;color:var(--muted);line-height:1.6">Los datos se guardan solo en este navegador y <strong>no</strong> se sincronizan con el móvil. ${OFFLINE?'<a href="#" onclick="location.reload();return false" style="color:#3b82f6">Reconectar</a>':""}</div>`}</div>
+${renderBanco()}${renderAccesos()}<div class="card" style="margin-bottom:14px"><div class="section-title">☁️ Sesión y Sincronización</div>${USER?`<div style="font-size:12px;margin-bottom:4px">Conectado como <strong>${escHtml(USER.email||"")}</strong></div><div style="font-size:11px;color:#10b981;margin-bottom:12px">✅ Sincronizando con la nube — tus datos están en todos tus dispositivos</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="showModal('migrate')">☁️ Subir datos locales a la nube</button><button class="btn btn-ghost btn-sm" onclick="authLogout()">🚪 Cerrar sesión</button></div>`:`<div style="font-size:12px;color:#f59e0b;margin-bottom:6px">${OFFLINE?"📴 Modo local (sin conexión)":"⚠️ Sin configurar Supabase"}</div><div style="font-size:11px;color:var(--muted);line-height:1.6">Los datos se guardan solo en este navegador y <strong>no</strong> se sincronizan con el móvil. ${OFFLINE?'<a href="#" onclick="location.reload();return false" style="color:#3b82f6">Reconectar</a>':""}</div>`}</div>
   <div class="card" style="border-color:rgba(239,68,68,.3)"><div class="section-title" style="color:#ef4444">⚠️ Zona de Peligro</div><button class="btn btn-danger btn-sm" onclick="clearYearData()">🗑 Borrar datos de ${S.year}</button></div></div>`;
 }
 async function saveSettingsForm(){
@@ -2196,7 +2198,12 @@ async function importCSV(){
   const revs=emparejarReversos(mapped);
   const dupKey=t=>`${t.date}|${t.description}|${t.amount}`;
   const existingKeys=new Set(S.txns.map(t=>dupKey(t)));
-  const nuevas=mapped.filter(t=>!existingKeys.has(dupKey(t)));
+  // Lo que ya trajo el banco directamente llega con otro texto y hasta 3 días de diferencia
+  const delBanco=S.txns.filter(t=>String(t.id).startsWith("sf_"));
+  const nuevas=mapped.filter(t=>{
+    if(existingKeys.has(dupKey(t)))return false;
+    let k=-1,m=4;delBanco.forEach((b,i)=>{if(aCts(b.amount)===aCts(t.amount)){const d=daysDiff(b.date,t.date);if(d<m){m=d;k=i}}});
+    if(k<0)return true;delBanco.splice(k,1);return false});
   const fresh=nuevas.filter(t=>!enCierre(t.date)),cerradas=nuevas.length-fresh.length;
   const dupes=mapped.length-nuevas.length;
   S.txns=[...S.txns,...fresh];await saveTxns();
@@ -5398,8 +5405,8 @@ const notasNuevas=()=>(S.notas||[]).filter(n=>n.estado==="nueva");
 const hayNube=()=>sb&&USER&&!OFFLINE;
 function limpiarNota(f){
   const d=f.data||{},T=(v,m)=>v===undefined||v===null?undefined:String(v).slice(0,m),n={...d,id:f.id,estado:f.estado,creado:Date.parse(f.creado)||0,ajena:!!(USER&&f.autor!==USER.id)};
-  n.tipo=["gasto","cobro","venta","mov"].includes(d.tipo)?d.tipo:"gasto";n.fecha=/^\d{4}-\d\d-\d\d$/.test(d.fecha||"")?d.fecha:hoyISO();n.monto=Math.max(0,aCts(d.monto)/100);if(d.abono!==undefined)n.abono=Math.max(0,aCts(d.abono)/100);
-  ["quien","que","medio","clase","metodo","ivu","pagado","dir","propio","fijo","facturaId","tarjeta","explica","motivo","codigo","cuenta"].forEach(k=>{const v=T(d[k],160);if(v===undefined)delete n[k];else n[k]=v});
+  n.tipo=["gasto","cobro","venta","mov","transf"].includes(d.tipo)?d.tipo:"gasto";n.fecha=/^\d{4}-\d\d-\d\d$/.test(d.fecha||"")?d.fecha:hoyISO();n.monto=Math.max(0,aCts(d.monto)/100);if(d.abono!==undefined)n.abono=Math.max(0,aCts(d.abono)/100);
+  ["quien","que","medio","clase","metodo","ivu","pagado","dir","propio","fijo","facturaId","tarjeta","explica","motivo","codigo","cuenta","tx","resp"].forEach(k=>{const v=T(d[k],160);if(v===undefined)delete n[k];else n[k]=v});
   if(f.estado==="nueva")["auto","billId","txId","antes"].forEach(k=>delete n[k]);   // eso solo lo pone la revisión
   return n;
 }
@@ -5454,6 +5461,7 @@ function textoNota(n){
   if(n.tipo==="gasto")return `Pagaste ${fmt(n.monto)}${q?` a ${q}`:""}`;
   if(n.tipo==="cobro")return `${q||"Un cliente"} te pagó ${fmt(n.monto)}`;
   if(n.tipo==="venta")return `Vendiste ${fmt(n.monto)}${q?` a ${q}`:""}`;
+  if(n.tipo==="transf")return n.dir==="sale"?`Transferencia de ${fmt(n.monto)} que salió`:`Transferencia de ${fmt(n.monto)} que entró`;
   return n.dir==="sale"?`Pasaste ${fmt(n.monto)} del negocio a tu cuenta`:`Pusiste ${fmt(n.monto)} tuyos en el negocio`;
 }
 function pendientesDia(){
@@ -5475,6 +5483,7 @@ function deudoresDia(){
   return (S.invoices||[]).filter(f=>!["borrador","anulada","pagada"].includes(estadoFactura(f))&&!ya.has(f.id)).map(f=>({f,b:balanceFactura(f)})).sort((a,b)=>b.b-a.b);
 }
 function renderDia(){
+  if(BCO_P)return renderConectar();
   if(NT)return renderPaso();
   const h=new Date().getHours(),pend=pendientesDia(),deu=deudoresDia(),tot=deu.reduce((a,x)=>a+x.b,0);
   const ult=[...(S.notas||[])].filter(n=>n.estado!=="quitada").sort((a,b)=>b.creado-a.creado).slice(0,6);
@@ -5482,9 +5491,11 @@ function renderDia(){
   return `<div class="dia">${NT_FIN?`<div role="status" style="border:1px solid var(--accent);border-radius:14px;padding:16px;margin-bottom:22px"><b style="font-weight:650">${escHtml(NT_FIN.t)}</b><br><small>${escHtml(NT_FIN.s)}</small></div>`:""}<h1>${h<12?"Buenos días":h<19?"Buenas tardes":"Buenas noches"}${ESP&&ESP.nombre?`, ${escHtml(ESP.nombre)}`:""}. ¿Qué quieres anotar?</h1>
   <label class="dia-foto"><span aria-hidden="true" style="font-size:40px;line-height:1">📷</span><span><b>Foto del recibo</b><small>La app lo lee y te pregunta lo que falte</small></span><input type="file" accept="image/*" onchange="reciboDirecto(this.files[0])"></label>
   <div class="dia-acc">${A("gasto","🧾","Pagué, sin recibo")}${A("cobro","💵","Me pagaron")}${A("venta","🛍️","Vendí algo")}${A("mov","🔁","Moví dinero")}</div>
+  ${(()=>{const t=transfPorPreguntar();return t.length?`<h2>${t.length===1?"Una transferencia por aclarar":`${t.length} transferencias por aclarar`}</h2>${t.slice(0,4).map(x=>`<div class="dia-li"><div>${x.amount<0?"Salieron":"Entraron"} ${fmt(Math.abs(x.amount))}<br><small>${fechaLarga(x.date)} · ${x.amount<0?"¿Para qué fue?":"¿De dónde?"}</small></div><button class="dia-b" onclick="preguntaTransf('${escHtml(x.id)}')">Responder</button></div>`).join("")}`:""})()}
   ${pend.length?`<h2>Para no olvidar</h2>${pend.map(p=>`<div class="dia-li"><div>${p.t}</div><button class="dia-b" onclick="${p.fn}">${p.b}</button></div>`).join("")}`:""}
   ${deu.length&&verDeudas()?`<h2>Te deben ${fmt(tot)}</h2>${deu.slice(0,S.diaTodo?99:4).map(({f,b})=>`<div class="dia-li"><div>${escHtml(nombreCliente(f.clienteId))}<br><small>${fmt(b)} · factura del ${fechaLarga(f.fecha)}</small></div><button class="dia-b" onclick="nuevaNota('cobro',{facturaId:'${escHtml(f.id)}'})">Ya me pagó</button></div>`).join("")}${deu.length>4&&!S.diaTodo?`<button class="dia-atras" onclick="S.diaTodo=1;renderContent()">Ver los ${deu.length}</button>`:""}`:""}
   ${ult.length?`<h2>Lo último que anotaste</h2>${ult.map(n=>`<div class="dia-li"><div>${textoNota(n)}<br><small>${fechaLarga(n.fecha)} · ${n.estado==="nueva"?"En revisión":n.auto?`Colocado en ${escHtml((etiqClase(n.clase)||"su sitio").toLowerCase())} ✓`:"Revisado ✓"}</small></div>${n.estado==="nueva"&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="quitarNota('${n.id}')">Borrar</button>`:n.auto&&(!ESP||!n.ajena)?`<button class="dia-b" onclick="deshacerNota('${n.id}',1)">No es correcto</button>`:""}</div>`).join("")}`:""}
+  ${bancoEnDia()}
   <div style="margin-top:34px;padding-bottom:30px">${ESP?`<small>${escHtml(S.settings.companyName||"")} · ${escHtml(USER.email||"")}</small><br><button class="dia-atras" onclick="authLogout()">Salir</button>`:modoFacil()?`<button class="dia-atras" onclick="ponerFacil(false)">Ver el programa completo</button>`:`<button class="dia-b" onclick="ponerFacil(true)">Usar solo esta pantalla en este equipo</button><br><small style="display:block;margin-top:8px">Esconde el menú de contabilidad. Se puede volver cuando quieras.</small>`}</div></div>`;
 }
 // ── Personas con acceso ──
@@ -5536,6 +5547,10 @@ function pasosNota(){
     {k:"medio",t:"¿Con qué pagaste?",op:[["cuenta","La cuenta del negocio"],["tarjeta","La tarjeta del negocio"],...(p?[...med.map(m=>["p:"+m,`Mi ${m} personal`]),["p:Cuenta","Mi cuenta de banco personal"],["p:Efectivo","Efectivo mío"]]:[["p:Personal","Con dinero mío"]]),["nose","No me acuerdo"]]},
     {k:"propio",t:"¿Era para el negocio?",op:[["no","Sí, para el negocio"],["si","No, era algo personal"]],si:()=>!String(n.medio).startsWith("p:")&&!n.leido},
     {k:"fecha",t:"¿Cuándo lo pagaste?",dia:1}];
+  if(n.tipo==="transf")return [
+    {k:"resp",t:n.dir==="sale"?`${diaFrase(n.fecha)} salieron ${fmt(n.monto)} a otra cuenta. ¿Para qué fue?`:`${diaFrase(n.fecha)} entraron ${fmt(n.monto)} de otra cuenta. ¿De dónde?`,
+      op:n.dir==="sale"?[["renta","Para pagar la renta del local"],["mia","Me lo pasé a mi cuenta personal"],["otra","Para pagar otra cosa"],["nose","No me acuerdo"]]:[["mia","Lo puse yo, de mi cuenta personal"],["otra","De otro sitio"],["nose","No me acuerdo"]]},
+    {k:"que",t:n.dir==="sale"?"¿Qué pagaste y a quién?":"¿De quién era ese dinero?",txt:"Escríbelo con tus palabras",si:()=>n.resp==="otra"}];
   if(n.tipo==="cobro")return [
     {k:"facturaId",t:"¿Quién te pagó?",op:[...deudoresDia().map(({f,b})=>[f.id,nombreCliente(f.clienteId),verDeudas()?`debe ${fmt(b)}`:`factura del ${fechaLarga(f.fecha)}`]),["otra","No está en la lista"]]},
     {k:"quien",t:"¿Cómo se llama el cliente?",txt:"Nombre",lista:(S.customers||[]).map(c=>c.name),si:()=>n.facturaId==="otra"},
@@ -5574,6 +5589,7 @@ function renderPaso(){
     if(n.tipo==="venta")L.push(["Qué vendiste",n.que],["IVU",{si:"Incluido",no:"Aparte",nose:"No lo sé"}[n.ivu]],["Pagado",{si:"Completo",parte:"Una parte",no:"Todavía no"}[n.pagado]+(n.pagado==="parte"?` · ${fmt(n.abono)}`:"")]);
     if(n.metodo)L.push(["Cómo pagó",(METODO_F.find(x=>x[0]===n.metodo)||[])[1]]);
     if(n.tipo==="mov")L.push(["Para qué",n.que]);
+    if(n.tipo==="transf")L.push(["Respuesta",n.resp==="otra"?n.que:RESP_T[n.resp]]);
     L.push(["Cuándo",fechaLarga(n.fecha)]);if(NT.foto)L.push(["Recibo","Con foto"]);
     const ed={"Qué era":"clase","Pagado con":"medio","Cuándo":"fecha"},cb=k=>`<button class="dia-atras" style="color:#7dd3fc;padding:8px 0 8px 14px" onclick="NT.solo='${k}';NT.aviso='';renderContent()">Cambiar</button>`;
     if(n.leido)L.unshift(["Total",fmt(n.monto),"monto"],["Tienda",n.quien,"quien"]);
@@ -5691,6 +5707,7 @@ async function releerLibros(notas){
   for(const y of A)T.push([y,(await dbGet(`txns:${y}`))||[]]);
   if(co!==S.companyId)return;
   S.bills=b;S.vendors=v;S.years=ys;T.forEach(([y,l])=>{S.allTxns[y]=l;if(y===Number(S.year))S.txns=l});
+  await clasificarNuevos();
 }
 async function intentarColocar(id){
   const n=notaDe(id);if(!n||n.estado!=="nueva"||!hayNube())return null;
@@ -5723,8 +5740,8 @@ async function guardarNota(){
   if(n.facturaId==="otra")delete n.facturaId;
   try{n.creado=Date.now();if(n.tipo==="gasto")n.cuenta=cuentaNota(n);await insertarNota(n,NT.foto)}
   catch(e){NT.guardando=0;if(b){b.disabled=false;b.textContent="Guardar"}console.warn(e.message);return toast("No hay conexión. No cierres esta pantalla y prueba otra vez.",6000)}
-  const r=n.leido?await intentarColocar(n.id):null;NT=null;
-  NT_FIN=r&&r.billId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:`Anoté que el negocio te debe ${fmt(n.monto)}.`}:r&&r.txId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:"Ya coincide con el movimiento del banco."}:r&&r.espera?{t:"Guardado.",s:"Se colocará solo cuando llegue el movimiento del banco."}:{t:"Guardado.",s:"Queda para revisar. No tienes que hacer nada más."};
+  const r=n.leido||n.tipo==="transf"?await intentarColocar(n.id):null;NT=null;
+  NT_FIN=n.tipo==="transf"&&r&&r.txId?{t:"Gracias. Ya está en su sitio.",s:n.resp==="renta"?"Quedó como renta del local.":"Quedó como dinero entre el negocio y tu cuenta."}:r&&r.billId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:`Anoté que el negocio te debe ${fmt(n.monto)}.`}:r&&r.txId?{t:`Listo. Está en ${etiqClase(n.clase).toLowerCase()}.`,s:"Ya coincide con el movimiento del banco."}:r&&r.espera?{t:"Guardado.",s:"Se colocará solo cuando llegue el movimiento del banco."}:{t:"Guardado.",s:"Queda para revisar. No tienes que hacer nada más."};
   updateSidebar();renderContent();document.getElementById("content").scrollTop=0;
 }
 async function quitarNota(id){
@@ -5736,6 +5753,7 @@ async function quitarNota(id){
 }
 // ── Revisión ──
 function movimientoDeNota(n){
+  if(n.tipo==="transf")return txnsDe(+n.fecha.slice(0,4)).filter(t=>t.id===n.tx&&!enCierre(t.date)&&!t.coaManual);
   const y=+n.fecha.slice(0,4),c=aCts(n.monto),sale=n.tipo==="gasto"||n.dir==="sale",us=new Set((S.notas||[]).map(x=>x.txId).filter(Boolean));
   return (y===Number(S.year)?S.txns:S.allTxns[y]||[]).filter(t=>aCts(t.amount)===(sale?-c:c)&&!us.has(t.id)&&!enCierre(t.date)&&!t.splitOf&&!billsDeTxn(t.id).length&&daysDiff(t.date,n.fecha)<=6
     &&(n.tipo==="gasto"||(t.kind==="transfer"&&DUENA_RE.some(re=>re.test(String(t.description).toLowerCase())))))
@@ -5748,21 +5766,21 @@ function renderRevisar(){
     let acc="";const id=n.id,pers=n.tipo==="gasto"&&String(n.medio).startsWith("p:");
     if(pers&&n.propio==="si")acc=`<span style="font-size:11.5px;color:#9ca3af">Lo pagó con su dinero y era personal. No va en los libros.</span>`;
     else if(pers)acc=p?`<button class="btn btn-primary btn-sm" onclick="revCompra('${id}')">Registrar: lo pagó ${escHtml(p.name)}</button>`:`<button class="btn btn-primary btn-sm" onclick="goTab('prestamos')">Añade primero a la persona</button>`;
-    else if(n.tipo==="gasto"||n.tipo==="mov"){
+    else if(["gasto","mov","transf"].includes(n.tipo)){
       const m=movimientoDeNota(n),cta=n.tipo==="mov"?(p?p.code:""):cuentaNota(n);
-      const ops=n.tipo==="mov"?(S.lenders||[]).map(x=>[x.code,etiquetaCuenta(x.code)]):[...cuentasCompra(),...S.coa.filter(c=>c.code===cuentaRetiros())].map(c=>[c.code,`${c.code} · ${c.name}`]);
+      const ops=n.tipo==="mov"?(S.lenders||[]).map(x=>[x.code,etiquetaCuenta(x.code)]):[...(n.tipo==="transf"?(S.lenders||[]).map(x=>S.coa.find(c=>c.code===x.code)).filter(Boolean):[]),...cuentasCompra(),...S.coa.filter(c=>c.code===cuentaRetiros())].map(c=>[c.code,`${c.code} · ${c.name}`]);
       acc=m.length?`<select id="rv-t-${id}" aria-label="Movimiento del banco">${m.slice(0,5).map(t=>`<option value="${escHtml(t.id)}">${t.date} · ${escHtml(String(t.description).slice(0,38))}</option>`).join("")}</select><select id="rv-c-${id}" aria-label="Cuenta"><option value="">Elige la cuenta</option>${ops.map(([c,t])=>`<option value="${c}" ${c===cta?"selected":""}>${escHtml(t)}</option>`).join("")}</select><button class="btn btn-primary btn-sm" onclick="revMovimiento('${id}')">Aplicar al movimiento</button>`:`<span style="font-size:11.5px;color:#f59e0b">Todavía no aparece en el banco. Se podrá aplicar al importar el estado.</span>`;
     }else if(n.tipo==="cobro"){
       const D=deudoresRev(n);
       acc=D.length?`<select id="rv-f-${id}" aria-label="Factura">${D.map(({f,b})=>`<option value="${escHtml(f.id)}" ${f.id===n.facturaId?"selected":""}>${escHtml(f.numero||"")} · ${escHtml(nombreCliente(f.clienteId))} · ${fmt(b)}</option>`).join("")}</select><button class="btn btn-primary btn-sm" onclick="revCobro('${id}')">Registrar cobro</button>`:`<span style="font-size:11.5px;color:#f59e0b">No hay facturas abiertas para este cobro. Crea primero la factura.</span>`;
     }else acc=`<button class="btn btn-primary btn-sm" onclick="revVenta('${id}')">Preparar factura</button>`;
-    const det=[n.fecha,n.que||etiqClase(n.clase),n.tipo==="gasto"?etiqMedio(n):"",n.propio==="si"?"Gasto personal":"",n.metodo?(METODOS[n.metodo]||{}).label:"",n.ivu?`IVU: ${{si:"incluido",no:"aparte",nose:"no lo sabe"}[n.ivu]}`:"",n.pagado?`Pagado: ${{si:"completo",parte:"una parte",no:"no"}[n.pagado]}${n.abono&&n.pagado==="parte"?" "+fmt(n.abono):""}`:""].filter(Boolean).map(escHtml).join(" · ");
-    return `<div class="card" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start"><div><div style="font-size:13.5px;font-weight:600">${{gasto:"Pago",cobro:"Cobro",venta:"Venta",mov:n.dir==="sale"?"Del negocio a la cuenta personal":"De la cuenta personal al negocio"}[n.tipo]} · ${fmt(n.monto)}${n.quien?` · ${escHtml(n.quien)}`:""}</div><div style="font-size:11.5px;color:#9ca3af;margin-top:4px;line-height:1.6">${det}${n.explica?`<br>«${escHtml(n.explica)}»`:""}${n.motivo?`<br><span style="color:#f59e0b">${escHtml(n.motivo)}</span>`:""}</div></div>${n.foto?`<button class="btn btn-ghost btn-sm" onclick="verFoto('${id}')">📷 Ver recibo</button>`:""}</div>
+    const det=[n.fecha,n.que||etiqClase(n.clase),n.tipo==="transf"&&n.resp!=="otra"?RESP_T[n.resp]:"",n.tipo==="gasto"?etiqMedio(n):"",n.propio==="si"?"Gasto personal":"",n.metodo?(METODOS[n.metodo]||{}).label:"",n.ivu?`IVU: ${{si:"incluido",no:"aparte",nose:"no lo sabe"}[n.ivu]}`:"",n.pagado?`Pagado: ${{si:"completo",parte:"una parte",no:"no"}[n.pagado]}${n.abono&&n.pagado==="parte"?" "+fmt(n.abono):""}`:""].filter(Boolean).map(escHtml).join(" · ");
+    return `<div class="card" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start"><div><div style="font-size:13.5px;font-weight:600">${{gasto:"Pago",cobro:"Cobro",venta:"Venta",transf:n.dir==="sale"?"Transferencia que salió":"Transferencia que entró",mov:n.dir==="sale"?"Del negocio a la cuenta personal":"De la cuenta personal al negocio"}[n.tipo]} · ${fmt(n.monto)}${n.quien?` · ${escHtml(n.quien)}`:""}</div><div style="font-size:11.5px;color:#9ca3af;margin-top:4px;line-height:1.6">${det}${n.explica?`<br>«${escHtml(n.explica)}»`:""}${n.motivo?`<br><span style="color:#f59e0b">${escHtml(n.motivo)}</span>`:""}</div></div>${n.foto?`<button class="btn btn-ghost btn-sm" onclick="verFoto('${id}')">📷 Ver recibo</button>`:""}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">${acc}<button class="btn btn-ghost btn-sm" onclick="revListo('${id}')">Ya está en los libros</button><button class="btn btn-ghost btn-sm" onclick="quitarNota('${id}')">Descartar</button></div></div>`};
   return `<div style="max-width:860px"><div style="margin-bottom:14px"><div style="font-size:15px;font-weight:600">Por revisar</div><div style="font-size:11px;color:#9ca3af">Lo que se anotó en Mi día. Entra en los libros cuando lo aceptas aquí.</div></div>${l.map(card).join("")||`<div class="card" style="text-align:center;padding:34px;color:#9ca3af;font-size:12.5px">No hay nada por revisar</div>`}
   ${(()=>{const a=(S.notas||[]).filter(n=>n.auto).sort((x,y)=>y.creado-x.creado).slice(0,40);return `<div class="card" style="margin-top:20px"><div class="section-title">Colocado automáticamente</div>
     <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:12px;margin-bottom:10px"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${S.settings.autoFacil===false?"":"checked"} onchange="ajusteAuto('autoFacil',this.checked)">Colocar solos los recibos claros</label><label style="display:flex;gap:8px;align-items:center">Hasta <input type="number" min="0" step="50" style="width:100px" value="${limiteAuto()}" onchange="ajusteAuto('autoLimite',Number(this.value)||0)"></label><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${verDeudas()?"checked":""} onchange="ajusteAuto('diaDeudas',this.checked)">Mostrar en Mi día quién debe dinero</label></div>
-    ${a.map(n=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--border);font-size:12px"><div><strong style="font-weight:600">${fmt(n.monto)} · ${escHtml(n.quien||"")}</strong><br><span style="color:#9ca3af;font-size:11px">${n.fecha} · ${escHtml(etiqClase(n.clase))}${n.que?` · ${escHtml(n.que)}`:""} · ${escHtml(etiqMedio(n))}</span></div><div style="display:flex;gap:6px">${n.foto?`<button class="btn btn-ghost btn-sm" onclick="verFoto('${n.id}')">📷</button>`:""}<button class="btn btn-ghost btn-sm" onclick="deshacerNota('${n.id}')">Deshacer</button></div></div>`).join("")||`<div style="font-size:12px;color:#9ca3af">Todavía no hay recibos colocados</div>`}</div>`})()}</div>`;
+    ${a.map(n=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--border);font-size:12px"><div><strong style="font-weight:600">${fmt(n.monto)} · ${escHtml(n.quien||"")}</strong><br><span style="color:#9ca3af;font-size:11px">${n.fecha} · ${n.tipo==="transf"?escHtml(`Transferencia · ${RESP_T[n.resp]||""}`):`${escHtml(etiqClase(n.clase))}${n.que?` · ${escHtml(n.que)}`:""} · ${escHtml(etiqMedio(n))}`}</span></div><div style="display:flex;gap:6px">${n.foto?`<button class="btn btn-ghost btn-sm" onclick="verFoto('${n.id}')">📷</button>`:""}<button class="btn btn-ghost btn-sm" onclick="deshacerNota('${n.id}')">Deshacer</button></div></div>`).join("")||`<div style="font-size:12px;color:#9ca3af">Todavía no hay recibos colocados</div>`}</div>`})()}</div>`;
 }
 function deudoresRev(n){return (S.invoices||[]).filter(f=>!["borrador","anulada","pagada"].includes(estadoFactura(f))).map(f=>({f,b:balanceFactura(f)})).sort((a,b)=>(b.f.id===n.facturaId)-(a.f.id===n.facturaId)||(normNombre(nombreCliente(b.f.clienteId))===normNombre(n.quien))-(normNombre(nombreCliente(a.f.clienteId))===normNombre(n.quien)))}
 const notaDe=id=>(S.notas||[]).find(n=>n.id===id);
@@ -5795,6 +5813,129 @@ async function ventaFacturada(f){
   if(n.pagado!=="no"){const b=balanceFactura(f),m=n.pagado==="parte"?Math.min(n.abono,b):b;if(m>0)await insertarNota({id:n.id+"_c",tipo:"cobro",facturaId:f.id,quien:n.quien,monto:m,metodo:n.metodo,fecha:n.fecha,estado:"nueva",creado:Date.now(),foto:false})}
 }
 async function revListo(id){await cerrarNota(id);updateSidebar();renderContent();toast("✅ Marcado como revisado")}
+
+// ═══════════════════════════════════════════════════════════
+//  BANCO DIRECTO (SimpleFIN)
+//  El servicio contaflow-banco guarda el permiso y trae los movimientos a la
+//  base de datos. Llegan con nb:1 (recién llegados) y aquí se clasifican.
+// ═══════════════════════════════════════════════════════════
+let BCO=null,BCO_P=null;   // estado de la conexión · pantalla para conectar
+const diaFrase=f=>{const t=fechaLarga(f);return t==="hoy"?"Hoy":t==="ayer"?"Ayer":`El ${t}`};
+const RESP_T={renta:"Renta del local",mia:"Cuenta personal",otra:"Otra cosa",nose:"No se acuerda"};
+async function clasificarNuevos(){
+  if(!perfilPR()&&S.companyId===LEGACY_CO)return;
+  for(const y of Object.keys(S.allTxns).map(Number)){
+    const l=txnsDe(y);if(!l.some(t=>t.nb))continue;
+    const nue=[],r=l.map(t=>{
+      if(!t.nb)return t;
+      const {nb,...x}=t;if(x.coaManual||x.coaCode)return x;
+      x.kind=esTransferencia(x.description)?"transfer":"";x.coaCode=x.kind?"":autoCategory(x);nue.push(x);return x});
+    emparejarReversos(nue);
+    S.allTxns[y]=r;if(y===Number(S.year))S.txns=r;
+    if(!ESP)await dbSet(`txns:${y}`,r);
+  }
+}
+async function pedirBanco(accion,mas={}){
+  if(!hayNube())throw new Error("No hay conexión. Prueba otra vez.");
+  const {data:{session}}=await sb.auth.getSession();if(!session)throw new Error("Tu sesión venció. Vuelve a entrar.");
+  const r=await fetch(`${SUPABASE_URL}/functions/v1/contaflow-banco`,{method:"POST",headers:{"Content-Type":"application/json",apikey:SUPABASE_ANON_KEY,Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({accion,owner:duenoDatos(),company:S.companyId,...mas})});
+  let d={};try{d=await r.json()}catch{}
+  if(!r.ok)throw new Error(d.error||"El servicio del banco no responde. Prueba más tarde.");
+  return d;
+}
+async function leerBanco(){
+  const co=S.companyId;if(co===LEGACY_CO||!hayNube())return null;
+  const {data,error}=await sb.rpc("banco_estado",{p_owner:duenoDatos(),p_co:co});
+  if(error){console.warn(error.message);return null}
+  if(co===S.companyId)BCO=data;return data;
+}
+async function bancoAlAbrir(){
+  const b=await leerBanco();if(!b)return;
+  if(!NT&&!BCO_P&&["dia","settings"].includes(S.tab))renderContent();
+  if(!b.conectado||!(b.cuentas||[]).some(c=>c.usar)||(b.ultimo&&Date.now()-Date.parse(b.ultimo)<6*36e5))return;
+  await actualizarBanco(false).catch(e=>console.warn(e.message));
+}
+async function actualizarBanco(ya=true){
+  const co=S.companyId;
+  try{
+    const r=await pedirBanco("sincronizar",{ya:ya?1:0});if(co!==S.companyId)return;
+    if(r.nuevas||r.colocados||r.repetidas)await despuesDelBanco();
+    await leerBanco();updateSidebar();if(!NT&&!BCO_P)renderContent();
+    if(ya||r.nuevas)toast(r.reciente?"El banco ya está al día. SimpleFIN se actualiza una vez al día.":r.nuevas?`✅ ${r.nuevas} movimientos nuevos del banco${r.colocados?` · ${r.colocados} recibos colocados`:""}`:"✅ No hay movimientos nuevos");
+  }catch(e){await leerBanco();if(ya){renderContent();toast("⚠️ "+e.message,6000)}else throw e}
+}
+async function despuesDelBanco(){
+  const ys=(await dbGet("years"))||S.years;S.years=ys;
+  for(const y of ys){const l=(await dbGet(`txns:${y}`))||[];S.allTxns[y]=l;if(Number(y)===Number(S.year))S.txns=l}
+  S.notas=await leerNotas();await clasificarNuevos();
+}
+const cuandoBanco=b=>b&&b.ultimo?new Date(b.ultimo).toLocaleString("es-PR",{dateStyle:"medium",timeStyle:"short"}):"todavía no";
+function bancoEnDia(){
+  if(!ESP||!BCO)return "";
+  if(!BCO.conectado)return `<h2>El banco</h2><div class="dia-li"><div>Conecta la cuenta del negocio<br><small>Así no tienes que mandar los estados de cuenta</small></div><button class="dia-b" onclick="abrirConectar()">Conectar</button></div>`;
+  if(BCO.mio&&!BCO.cuentas.some(c=>c.usar))return `<h2>El banco</h2><div class="dia-li"><div>Falta elegir las cuentas del negocio</div><button class="dia-b" onclick="abrirCuentas()">Elegir</button></div>`;
+  return `<h2>El banco</h2><div class="dia-li"><div>${BCO.aviso?escHtml(BCO.aviso):"Conectado"}<br><small>Actualizado: ${cuandoBanco(BCO)}</small></div>${BCO.mio?`<button class="dia-b" onclick="${BCO.aviso?"abrirConectar()":"abrirCuentas()"}">${BCO.aviso?"Arreglar":"Cuentas"}</button>`:""}</div>`;
+}
+function renderBanco(){   // Configuración
+  if(S.companyId===LEGACY_CO||!hayNube()||modoFacturacion()!=="factura")return "";
+  if(!BCO){leerBanco().then(b=>{if(b&&S.tab==="settings")renderContent()});return ""}
+  const b=BCO,si=(b.cuentas||[]).filter(c=>c.usar);
+  return `<div class="card" style="margin-bottom:14px"><div class="section-title">🏦 Banco directo (SimpleFIN)</div>
+  ${b.conectado?`<div style="font-size:12px;line-height:1.8">${si.map(c=>`${escHtml(c.nombre)} <span style="color:#9ca3af">${escHtml(c.banco||"")}</span>`).join("<br>")||'<span style="color:#f59e0b">Falta elegir las cuentas del negocio</span>'}</div>
+    <div style="font-size:11.5px;color:${b.aviso?"#f59e0b":"#9ca3af"};margin:8px 0 12px;line-height:1.6">${b.aviso?escHtml(b.aviso)+"<br>":""}Última actualización: ${cuandoBanco(b).replace(/\.$/,"")} · Trae movimientos desde el ${b.desde}.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-primary btn-sm" onclick="this.disabled=true;actualizarBanco()">Actualizar ahora</button>${b.mio?`<button class="btn btn-ghost btn-sm" onclick="abrirCuentas()">Cambiar cuentas</button>`:""}<button class="btn btn-ghost btn-sm" onclick="desconectarBanco()">Desconectar</button></div>`
+  :`<div style="font-size:11.5px;color:#9ca3af;line-height:1.7;margin-bottom:12px">Trae solos los movimientos de las cuentas de esta empresa. Conviene que lo conecte la dueña de las cuentas, desde su usuario: así sus claves y sus otras cuentas quedan solo en su SimpleFIN.</div><button class="btn btn-ghost btn-sm" onclick="abrirConectar()">Conectar desde aquí</button>`}</div>`;
+}
+async function desconectarBanco(){
+  if(!confirm("¿Desconectar el banco?\n\nLos movimientos que ya entraron se quedan. Para quitar el permiso del todo, bórralo también en SimpleFIN."))return;
+  try{await pedirBanco("desconectar");await leerBanco();renderContent();toast("Banco desconectado")}catch(e){toast("⚠️ "+e.message)}
+}
+function abrirConectar(){BCO_P={paso:"codigo",aviso:""};goTab("dia");document.getElementById("content").scrollTop=0}
+async function abrirCuentas(){
+  BCO_P={paso:"espera",t:"Leyendo tus cuentas…"};goTab("dia");
+  try{const d=await pedirBanco("cuentas");BCO_P={paso:"cuentas",l:d.cuentas,aviso:d.aviso}}catch(e){BCO_P=null;toast("⚠️ "+e.message,6000)}
+  renderContent();
+}
+function renderConectar(){
+  const p=BCO_P,cab=`<button class="dia-atras" onclick="BCO_P=null;leerBanco().then(()=>renderContent())">‹ Salir</button>`,av=p.aviso?`<p role="status" style="margin-top:14px;color:#fbbf24">${escHtml(p.aviso)}</p>`:"";
+  if(p.paso==="espera")return `<div class="dia"><h1 style="margin-top:60px" role="status">${p.t}</h1><p style="margin-top:10px">Puede tardar un minuto. No cierres esta pantalla.</p></div>`;
+  if(p.paso==="cuentas")return `<div class="dia">${cab}<h1>¿Cuáles son del negocio?</h1>${av}<p style="margin-top:8px"><small>Marca solo las cuentas y tarjetas de ${escHtml(S.settings.companyName||"la empresa")}. Las personales, déjalas sin marcar: no se lee nada de ellas.</small></p>
+    <div class="dia-op">${p.l.map((c,i)=>`<label class="f"><span>${escHtml(c.nombre)}<br><small>${escHtml(c.banco)}</small></span><input type="checkbox" style="width:24px;height:24px;flex:none" ${c.usar?"checked":""} onchange="BCO_P.l[${i}].usar=this.checked"></label>`).join("")}</div>
+    ${p.l.length?`<button class="dia-ok" onclick="guardarCuentas()">Listo, traer movimientos</button>`:`<button class="dia-ok" onclick="abrirCuentas()">Probar otra vez</button>`}</div>`;
+  const li=(n,t,x)=>`<div style="display:flex;gap:14px;margin-top:22px"><div aria-hidden="true" style="flex:none;width:30px;height:30px;border-radius:50%;background:#1f2937;display:grid;place-items:center;font-weight:650">${n}</div><div style="flex:1;min-width:0"><b style="font-weight:600">${t}</b><br>${x}</div></div>`;
+  return `<div class="dia">${cab}<h1>Conectar el banco</h1><p style="margin-top:8px"><small>SimpleFIN es el servicio que lee los movimientos del banco. Solo puede mirar: no puede mover dinero. Cuesta unos $15 al año.</small></p>
+  ${li(1,"Abre SimpleFIN y crea tu cuenta","<small>Usa tu correo. Se abre en otra pestaña; vuelve aquí después.</small><br><a class=\"dia-b\" style=\"display:inline-block;margin-top:10px;text-decoration:none\" href=\"https://beta-bridge.simplefin.org/\" target=\"_blank\" rel=\"noopener noreferrer\">Abrir SimpleFIN</a>")}
+  ${li(2,"Conecta allí tu banco","<small>Busca Banco Popular y entra con tu usuario del banco. Escribe tu clave solo en SimpleFIN.</small>")}
+  ${li(3,"Copia el código","<small>Abre esta página de SimpleFIN, crea el código para ContaFlow y cópialo entero (Setup Token).</small><br><a class=\"dia-b\" style=\"display:inline-block;margin-top:10px;text-decoration:none\" href=\"https://beta-bridge.simplefin.org/simplefin/create\" target=\"_blank\" rel=\"noopener noreferrer\">Crear el código</a>")}
+  ${li(4,"Pégalo aquí","<small>El código sirve una sola vez. No lo mandes por mensaje.</small>")}
+  <label class="sr" style="display:block"><input class="dia-in" id="bco-c" type="password" autocomplete="off" aria-label="Código de SimpleFIN" placeholder="Pega el código" style="font-size:17px"></label>${av}<button class="dia-ok" onclick="conectarBanco()">Conectar</button></div>`;
+}
+async function conectarBanco(){
+  const c=document.getElementById("bco-c").value.trim();if(c.length<20){BCO_P.aviso="Pega el código completo de SimpleFIN.";return renderContent()}
+  BCO_P={paso:"espera",t:"Conectando…"};renderContent();
+  try{const d=await pedirBanco("conectar",{codigo:c});BCO_P={paso:"cuentas",l:d.cuentas,aviso:d.aviso}}
+  catch(e){const b=await leerBanco();BCO_P=b&&b.conectado&&b.mio&&!b.cuentas.length?{paso:"cuentas",l:[],aviso:"El banco quedó conectado, pero no pude leer las cuentas."}:{paso:"codigo",aviso:e.message}}
+  renderContent();document.getElementById("content").scrollTop=0;
+}
+async function guardarCuentas(){
+  const l=BCO_P.l,u=l.filter(c=>c.usar).map(c=>c.id);if(!u.length){BCO_P.aviso="Marca al menos una cuenta del negocio.";return renderContent()}
+  BCO_P={paso:"espera",t:"Trayendo los movimientos…"};renderContent();
+  try{
+    const r=await pedirBanco("elegir",{usar:u});await despuesDelBanco();await leerBanco();BCO_P=null;
+    NT_FIN={t:"El banco está conectado.",s:`Entraron ${r.nuevas} movimientos${r.repetidas?`. ${r.repetidas} ya estaban y no se repitieron`:""}. Desde ahora se actualiza solo.`};updateSidebar();
+  }catch(e){BCO_P={paso:"cuentas",l,aviso:e.message}}
+  renderContent();document.getElementById("content").scrollTop=0;
+}
+// Transferencias recientes que nadie ha explicado: se preguntan mientras aún se recuerdan
+function transfPorPreguntar(){
+  if(!perfilPR())return [];
+  const h=hoyISO(),ya=new Set((S.notas||[]).map(n=>n.tx).filter(Boolean)),ys=[...new Set([+h.slice(0,4),+h.slice(0,4)-1])];
+  return ys.flatMap(y=>txnsDe(y)).filter(t=>t.kind==="transfer"&&!t.coaCode&&t.date<=h&&daysDiff(h,t.date)<=45&&!ya.has(t.id)&&!enCierre(t.date)&&DUENA_RE.some(re=>re.test(String(t.description||"").toLowerCase()))).sort((a,b)=>b.date.localeCompare(a.date));
+}
+function preguntaTransf(id){
+  const t=transfPorPreguntar().find(x=>x.id===id);if(!t)return;
+  nuevaNota("transf",{tx:id,fecha:t.date,monto:Math.abs(t.amount),dir:t.amount<0?"sale":"entra"});
+}
 
 // ═══ ASIENTOS MANUALES ═══
 let ASI=null;
@@ -6244,9 +6385,10 @@ async function toggleHideEmpty(v){
 //  la del archivo servido. Si no coinciden, avisa.
 //  ⚠️ Al subir un cambio, incrementa BUILD. Si no, no avisa.
 // ═══════════════════════════════════════════════════════════
-const BUILD="2026-12-16.13"; //@build
+const BUILD="2026-12-16.14"; //@build
 // Versión que ve el usuario: sube con cada entrega. La primera de la lista es la actual.
 const NOVEDADES=[
+  ["2.12","16 dic 2026","Conexión directa con el banco por SimpleFIN: los movimientos entran solos y Mi día pregunta para qué fue cada transferencia."],
   ["2.11.1","16 dic 2026","Mi día ya no muestra quién debe dinero hasta que actives la opción en Por revisar."],
   ["2.11","16 dic 2026","Los recibos claros entran en los libros al momento, los anote quien los anote. Dos equipos abiertos a la vez ya no se pisan los cambios."],
   ["2.10","16 dic 2026","Usuarios propios: da acceso a una persona solo a una empresa y solo a Mi día. El límite está en la base de datos."],
@@ -6479,10 +6621,11 @@ async function bootApp(){
   syncCompanyIntoSettings();
   await loadState();
   syncCompanyIntoSettings();
+  await clasificarNuevos();
   pintarFacil();if(modoFacil()&&modoFacturacion()==="factura"){S.tab="dia";document.getElementById("topbar-title").textContent="Mi día"}
   buildNav();buildYearSelect();buildCompanySelect();updateSidebar();renderContent();
   aplicarVisibilidadSync();
-  if(modoFacturacion()==="factura")setTimeout(()=>traerNotas().catch(e=>console.warn(e.message)),1500);
+  if(modoFacturacion()==="factura")setTimeout(()=>traerNotas().then(bancoAlAbrir).catch(e=>console.warn(e.message)),1500);
   iniciarVigilanciaVersion();
 }
 (async()=>{
